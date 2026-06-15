@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "GitHub: Load All PR Comments",
+  "name": "GitHub Assistant",
   "version": "1.0",
-  "description": "Click the toolbar button to repeatedly click the \"Load more\" button on a GitHub PR until all comments are loaded.",
-  "permissions": ["scripting", "activeTab"],
-  "host_permissions": ["https://github.com/*"],
+  "description": "A GitHub assistant: see PRs you need to review, are assigned, created, or are mentioned in — and load all comments on any PR.",
+  "permissions": ["scripting", "activeTab", "storage"],
+  "host_permissions": ["https://github.com/*", "https://api.github.com/*"],
   "action": {
-    "default_title": "Load all PR comments",
+    "default_title": "GitHub Assistant",
+    "default_popup": "popup.html",
     "default_icon": {
       "48": "icon-48.png",
       "96": "icon-96.png"

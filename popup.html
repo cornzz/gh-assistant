@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <!-- Sign-in view -->
+    <section id="signin" hidden>
+      <h1>GitHub Assistant</h1>
+      <p class="muted">Connect with a personal access token.</p>
+      <a
+        id="create-token"
+        href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=GitHub%20Assistant%20Extension"
+        target="_blank"
+        rel="noopener"
+        >Create a token on GitHub →</a
+      >
+      <input
+        id="token-input"
+        type="password"
+        placeholder="ghp_… or github_pat_…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button id="save-token">Connect</button>
+      <p id="signin-error" class="error" hidden></p>
+    </section>
+
+    <!-- Dashboard view -->
+    <section id="dashboard" hidden>
+      <header>
+        <span id="who"></span>
+        <div class="actions">
+          <button id="load-comments" title="Load all comments on the current PR">Load comments</button>
+          <button id="refresh" title="Refresh">↻</button>
+          <button id="signout" title="Sign out">Sign out</button>
+        </div>
+      </header>
+      <div id="lists"></div>
+      <p id="dash-error" class="error" hidden></p>
+    </section>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

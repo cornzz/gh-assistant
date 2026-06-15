@@ -7,10 +7,17 @@ const SPINNER_FRAMES = [
   "spin-4.png", "spin-5.png", "spin-6.png", "spin-7.png",
 ];
 
-// Runs when the toolbar button is clicked.
-api.action.onClicked.addListener(async (tab) => {
-  const tabId = tab.id;
+// The toolbar button now opens the popup (manifest `default_popup`), so the old
+// action.onClicked handler no longer fires. The popup asks us to run the loader
+// via a message instead — that way the icon keeps spinning even after the popup
+// closes.
+api.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === "loadAllComments" && msg.tabId != null) {
+    spinAndLoad(msg.tabId);
+  }
+});
 
+async function spinAndLoad(tabId) {
   // Spin the icon while comments load.
   let frame = 0;
   api.action.setIcon({ tabId, path: SPINNER_FRAMES[0] });
@@ -29,7 +36,7 @@ api.action.onClicked.addListener(async (tab) => {
     clearInterval(timer);
     api.action.setIcon({ tabId, path: DEFAULT_ICON });
   }
-});
+}
 
 // Injected into the page. Resolves only after the last "Load more" button is
 // gone, so the background script knows when loading has finished.
