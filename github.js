@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV3"; // shape changed (mentions notifications) — invalidate old cache
+const CACHE_KEY = "dashboardCacheV4"; // shape changed (search-based mentions) — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -174,15 +174,16 @@ export async function fetchPinStates(pins) {
 }
 
 export async function fetchDashboard() {
-  // Run the PR query and the mentions fetch concurrently. Mentions are
-  // best-effort: a missing `notifications` token scope shouldn't blank the
-  // whole dashboard, so we degrade to an empty inbox instead of throwing.
-  const [data, mentions] = await Promise.all([
+  // Run the dashboard query, the recent-mentions search and the unread-mentions
+  // lookup concurrently. Both mention calls are best-effort: a missing scope or
+  // search hiccup shouldn't blank the dashboard, so they degrade to empty.
+  const [data, mentions, unreadMentionUrls] = await Promise.all([
     gh(DASHBOARD_QUERY),
-    fetchMentionsPage(1).catch((e) => {
+    fetchMentions().catch((e) => {
       if (e.message === "BAD_TOKEN") throw e;
-      return { mentions: [], hasMore: false, error: e.message };
+      return { mentions: [], hasMore: false, cursor: null, error: e.message };
     }),
+    fetchUnreadMentionUrls().catch(() => []),
   ]);
   const viewer = data.viewer.login;
 
@@ -194,11 +195,14 @@ export async function fetchDashboard() {
 
   const result = {
     login: viewer,
-    // The bell panel shows recent @-mentions; unreadCount drives the bell dot.
+    // The bell panel lists recent @-mentions (search); unreadMentionUrls flags
+    // which are unread and drives the bell dot. cursor pages "load more".
     notifications: {
       mentions: mentions.mentions,
       hasMore: mentions.hasMore,
-      unreadCount: mentions.mentions.filter((m) => m.unread).length,
+      cursor: mentions.cursor ?? null,
+      unreadUrls: unreadMentionUrls,
+      unreadCount: unreadMentionUrls.length,
       error: mentions.error ?? null,
     },
     prs: [
@@ -259,38 +263,48 @@ function findDeployment(pr, rollup) {
   return null;
 }
 
-// Notification threads that are @-mentions (direct or via a team). The bell
-// panel lists these; everything else (CI, subscribed activity, …) is noise.
+// Notification threads that are @-mentions (direct or via a team). Used to mark
+// which mentions are still unread; everything else (CI, subscribed, …) is noise.
 const MENTION_REASONS = new Set(["mention", "team_mention"]);
+export const MENTIONS_PAGE_SIZE = 4; // how many mentions per "load more" batch
 
-// Normalize a raw REST notification thread for the popup. `repo` is the
-// nameWithOwner so it lines up with the dashboard's repo naming.
-function normalizeThread(t) {
+// Recent issues/PRs that @-mention the viewer, newest activity first. This is
+// the reliable source for "my last mentions" — unlike the notifications inbox,
+// it isn't pruned and a mention isn't overwritten by later thread activity.
+// `after` is a GraphQL cursor for "load more"; null fetches the first page.
+export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
+  const query = `
+    query($q: String!, $first: Int!, $after: String) {
+      search(query: $q, type: ISSUE, first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on Issue        { title url updatedAt repository { nameWithOwner } }
+          ... on PullRequest  { title url updatedAt repository { nameWithOwner } }
+        }
+      }
+    }`;
+  const data = await gh(query, { q: "mentions:@me sort:updated-desc", first, after });
+  const s = data.search ?? {};
   return {
-    id: t.id,
-    title: t.subject?.title ?? "(untitled)",
-    repo: t.repository?.full_name ?? "",
-    reason: t.reason ?? "",
-    type: t.subject?.type ?? "",
-    unread: t.unread !== false,
-    updatedAt: t.updated_at ?? null,
-    url: notificationHtmlUrl(t),
+    mentions: (s.nodes ?? []).filter(Boolean).map((n) => ({
+      title: n.title,
+      url: n.url,
+      updatedAt: n.updatedAt,
+      repo: n.repository?.nameWithOwner ?? "",
+    })),
+    hasMore: s.pageInfo?.hasNextPage ?? false,
+    cursor: s.pageInfo?.endCursor ?? null,
   };
 }
 
-// One page of recent mentions (read + unread), newest first. `all=true` keeps
-// already-read mentions so the panel can show history and "load more"; we only
-// look at threads you participate in to keep the page mention-dense. `hasMore`
-// is true when the page came back full, so older mentions may remain.
-export async function fetchMentionsPage(page = 1, perPage = 50) {
-  const threads = await ghRest(
-    `/notifications?all=true&participating=true&per_page=${perPage}&page=${page}`
-  );
-  const list = threads ?? [];
-  return {
-    mentions: list.filter((t) => MENTION_REASONS.has(t.reason)).map(normalizeThread),
-    hasMore: list.length === perPage,
-  };
+// Web URLs of issues/PRs with an *unread* @-mention notification. Used to flag
+// which mentions are unread (per-row dot + bell dot). GitHub marks the thread
+// read once you view the item, so these clear on the next sync after you open.
+export async function fetchUnreadMentionUrls() {
+  const threads = await ghRest("/notifications?per_page=50"); // default = unread only
+  return (threads ?? [])
+    .filter((t) => MENTION_REASONS.has(t.reason))
+    .map((t) => notificationHtmlUrl(t));
 }
 
 // Flatten every PR/issue node in a dashboard payload into one list. Shared by

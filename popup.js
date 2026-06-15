@@ -3,7 +3,7 @@ import {
   fetchDashboard,
   fetchPinStates,
   fetchItemMeta,
-  fetchMentionsPage,
+  fetchMentions,
   dashboardItems,
   readDashboardCache,
   writeDashboardCache,
@@ -30,10 +30,11 @@ let seenState = emptySeen(); // { initialized, seen: {url: updatedAt} } for "upd
 let searchQuery = "";   // lower-cased quick-filter text (cmd+f), "" = no filter
 let unreadOnly = false;  // when true, show only items with an unread change (blue dot)
 
-// Mentions shown in the bell panel. `items` accumulates across "load more"
-// pages; `shown` is how many of them are currently visible.
+// Mentions shown in the bell panel (search-based; see github.js fetchMentions).
+// `items` accumulates across "load more" pages via the GraphQL `cursor`;
+// `shown` is how many are visible; `unread` is the set of unread mention URLs.
 const MENTION_PAGE = 4;
-let mentions = { items: [], page: 1, hasMore: false, error: null };
+let mentions = { items: [], cursor: null, hasMore: false, error: null, unread: new Set() };
 let mentionsShown = MENTION_PAGE;
 
 function show(view) {
@@ -555,12 +556,13 @@ async function openInCurrentTab(url) {
 function renderDashboard(data) {
   dashboard = data;
   ensureSeeded(data);
-  // Seed the bell panel from the freshly painted data (page 1 of mentions).
+  // Seed the bell panel from the freshly painted data (first page of mentions).
   mentions = {
     items: data.notifications?.mentions ?? [],
-    page: 1,
+    cursor: data.notifications?.cursor ?? null,
     hasMore: data.notifications?.hasMore ?? false,
     error: data.notifications?.error ?? null,
+    unread: new Set(data.notifications?.unreadUrls ?? []),
   };
   mentionsShown = MENTION_PAGE;
   $("who").textContent = `@${data.login}`;
@@ -805,7 +807,7 @@ function renderMentions() {
 
   // Bell dot: on whenever there's an unread mention (inbox signal, repo-agnostic).
   const dot = $("notif-count");
-  const anyUnread = mentions.items.some((m) => m.unread);
+  const anyUnread = mentions.unread.size > 0;
   dot.hidden = !anyUnread;
   dot.title = anyUnread ? "Unread mentions" : "";
 
@@ -822,7 +824,7 @@ function renderMentions() {
   if (mentions.error) {
     const e = document.createElement("p");
     e.className = "muted";
-    e.textContent = `Couldn't load (${mentions.error}). Add the "notifications" scope to your token.`;
+    e.textContent = `Couldn't load mentions (${mentions.error}).`;
     section.append(e);
     wrap.append(section);
     return;
@@ -866,7 +868,7 @@ function renderMentionRow(m) {
 
   const title = document.createElement("div");
   title.className = "pr-title";
-  if (m.unread) {
+  if (mentions.unread.has(m.url)) {
     const dot = document.createElement("span");
     dot.className = "notif-dot";
     dot.title = "Unread";
@@ -886,9 +888,8 @@ function renderMentionRow(m) {
   return a;
 }
 
-// Reveal another batch of mentions. First show any already-fetched-but-hidden
-// ones; otherwise page through the API (mentions can be sparse across pages)
-// until we gather a batch or run out, capped so one click can't spin forever.
+// Reveal another batch of mentions: show any already-fetched-but-hidden ones
+// first, otherwise fetch the next page via the GraphQL cursor.
 async function loadMoreMentions(btn) {
   if (mentionsShown < mentions.items.length) {
     mentionsShown += MENTION_PAGE;
@@ -899,18 +900,13 @@ async function loadMoreMentions(btn) {
 
   btn.disabled = true;
   btn.textContent = "Loading…";
-  const startCount = mentions.items.length;
   try {
-    let pagesFetched = 0;
-    while (mentions.hasMore && mentions.items.length - startCount < MENTION_PAGE && pagesFetched < 5) {
-      const next = await fetchMentionsPage(mentions.page + 1);
-      mentions.page += 1;
-      mentions.hasMore = next.hasMore;
-      pagesFetched += 1;
-      const have = new Set(mentions.items.map((m) => m.id));
-      mentions.items.push(...next.mentions.filter((m) => !have.has(m.id)));
-    }
-    mentionsShown = Math.max(MENTION_PAGE, Math.min(mentions.items.length, mentionsShown + MENTION_PAGE));
+    const next = await fetchMentions(mentions.cursor);
+    mentions.cursor = next.cursor;
+    mentions.hasMore = next.hasMore;
+    const have = new Set(mentions.items.map((m) => m.url));
+    mentions.items.push(...next.mentions.filter((m) => !have.has(m.url)));
+    mentionsShown += MENTION_PAGE;
   } catch {
     // leave the list as-is; renderMentions restores the button below
   } finally {

@@ -37,11 +37,3 @@ so the same folder also works in Firefox; Chrome ignores them and uses
 Temporary loading is fine for personal use. To install it persistently you'd
 need to package and sign it via [AMO](https://addons.mozilla.org/developers/)
 (`web-ext sign`), since Firefox release builds require signed extensions.
-
-## Files
-
-- `manifest.json` — extension manifest (MV3, works in Firefox + Chrome)
-- `background.js` — toolbar click → spins the icon, injects the loader, restores the icon when done
-- `icon-48.png`, `icon-96.png` — default toolbar icon (Chrome needs raster, not SVG)
-- `spin-0.png` … `spin-7.png` — spinner frames shown while comments load
-- `icon.svg` — icon source
