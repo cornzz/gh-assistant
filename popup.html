@@ -62,10 +62,16 @@
               <select id="repo-filter" title="Filter by repository">
                 <option value="">All repositories</option>
               </select>
-              <label class="menu-label" for="refresh-interval">
-                Background refresh · <span id="refresh-interval-val"></span>
-              </label>
-              <input id="refresh-interval" class="slider" type="range" min="0" max="4" step="1" value="1" />
+              <label class="menu-label" for="refresh-interval">Background refresh</label>
+              <div class="slider-wrap">
+                <div class="slider-rail" aria-hidden="true">
+                  <div id="refresh-fill" class="slider-fill"></div>
+                  <div id="refresh-dots" class="slider-dots"></div>
+                  <div id="refresh-knob" class="slider-knob"></div>
+                </div>
+                <input id="refresh-interval" class="slider-input" type="range" min="0" max="4" step="1" value="1" aria-label="Background refresh interval" />
+                <div id="refresh-ticks" class="slider-ticks" aria-hidden="true"></div>
+              </div>
               <button id="signout" class="menu-item" title="Sign out" aria-label="Sign out">
                 <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                   <path

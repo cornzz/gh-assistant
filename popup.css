@@ -438,12 +438,92 @@ header {
 #search-bar[hidden] { display: none; }
 #search-input { margin: 0; }
 
-/* Background-refresh interval slider in the ⋯ menu. */
-.slider {
+/* Background-refresh interval slider in the ⋯ menu — a pill rail with a dot per
+   stop and a large knob that slides over them (Claude-style). The native range
+   input is transparent and layered on top purely for interaction; the rail,
+   dots, knob and labels are drawn underneath and positioned from the value.
+   Knob is 18px, so dots/knob/labels are inset by 9px (its radius). */
+.slider-wrap { position: relative; padding-top: 2px; }
+
+.slider-rail {
+  position: relative;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+/* Accent fill up to the knob (width set in JS), inset a few px inside the track
+   so the track shows as a margin around it, and capsule-rounded on both ends. */
+.slider-fill {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  bottom: 2px;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* Stop dots — muted on the track, light once the knob has passed them (so they
+   stay visible sitting on the accent fill). */
+.slider-dots { position: absolute; inset: 0; }
+.slider-dots span {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.6;
+}
+.slider-dots span.passed { background: #fff; opacity: 0.85; }
+
+.slider-knob {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  transition: left 0.12s ease;
+}
+
+/* Transparent native input on top — drives the value, invisible itself. */
+.slider-input {
+  position: absolute;
+  top: 2px;
+  left: 0;
   width: 100%;
-  margin: 2px 0;
+  height: 22px;
+  margin: 0;
   padding: 0;
-  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  border: none;
+  opacity: 0;
   cursor: pointer;
 }
-#refresh-interval-val { color: var(--fg); font-weight: 600; }
+.slider-input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 22px; }
+.slider-input::-moz-range-thumb { width: 16px; height: 22px; border: none; }
+.slider-wrap:focus-within .slider-knob { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), 0 0 0 4px rgba(47, 129, 247, 0.3); }
+
+/* Tick labels under the rail, centred on each stop (left set per label in JS). */
+.slider-ticks {
+  position: relative;
+  height: 13px;
+  margin: 6px 0 0; /* rail has no border now, so labels share the dots' origin */
+  font-size: 10px;
+  color: var(--muted);
+}
+.slider-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.slider-ticks span.active { color: var(--accent); font-weight: 700; }

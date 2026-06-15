@@ -109,18 +109,60 @@ $("unread-toggle").addEventListener("click", async () => {
 });
 
 // ---- background-refresh interval slider ----
-// Slider index → REFRESH_OPTIONS minutes; label mirrors the same stops.
-const REFRESH_LABELS = ["1 min", "5 min", "15 min", "30 min", "1 hour"];
+// A custom pill-and-dots slider: the native <input> is transparent on top and
+// only drives the value (keyboard/click/drag still work); the rail, dots and
+// knob are drawn underneath and positioned from the value.
+// Slider index → REFRESH_OPTIONS minutes; tick labels mirror the same stops.
+const REFRESH_LABELS = ["1m", "5m", "15m", "30m", "1h"];
+const KNOB_PX = 20; // knob diameter (= fill band height); centre travels [KNOB_PX/2, width - KNOB_PX/2]
+const FILL_INSET = 4; // px the accent fill is inset inside the track (matches CSS left/top/bottom)
 
-async function initRefreshSlider() {
-  const idx = Math.max(0, REFRESH_OPTIONS.indexOf(await getRefreshMin()));
-  $("refresh-interval").value = String(idx);
-  $("refresh-interval-val").textContent = REFRESH_LABELS[idx];
+// CSS `left` for stop `i` as the element's centre — inset by the knob radius at
+// each end so dots, knob and labels all land exactly where the knob snaps.
+function stopLeft(i) {
+  const frac = i / (REFRESH_OPTIONS.length - 1);
+  return `calc(${KNOB_PX / 2}px + (100% - ${KNOB_PX}px) * ${frac})`;
 }
 
-$("refresh-interval").addEventListener("input", (e) => {
-  $("refresh-interval-val").textContent = REFRESH_LABELS[Number(e.target.value)];
-});
+// Fill width so its right edge meets the knob's right edge (given the fill's
+// left inset). The fill's rounded right cap then coincides with the knob circle,
+// so the knob sits fully within the blue fill.
+function fillWidth(i) {
+  const frac = i / (REFRESH_OPTIONS.length - 1);
+  return `calc(${KNOB_PX - FILL_INSET}px + (100% - ${KNOB_PX}px) * ${frac})`;
+}
+
+function paintSlider(idx) {
+  $("refresh-knob").style.left = stopLeft(idx);
+  $("refresh-fill").style.width = fillWidth(idx);
+  const dots = $("refresh-dots").children;
+  for (let i = 0; i < dots.length; i++) dots[i].classList.toggle("passed", i <= idx);
+  const ticks = $("refresh-ticks").children;
+  for (let i = 0; i < ticks.length; i++) ticks[i].classList.toggle("active", i === idx);
+}
+
+async function initRefreshSlider() {
+  const dots = $("refresh-dots");
+  const ticks = $("refresh-ticks");
+  if (!dots.children.length) {
+    REFRESH_LABELS.forEach((label, i) => {
+      const dot = document.createElement("span");
+      dot.style.left = stopLeft(i);
+      dots.append(dot);
+      const tick = document.createElement("span");
+      tick.textContent = label;
+      tick.style.left = stopLeft(i);
+      ticks.append(tick);
+    });
+  }
+  const slider = $("refresh-interval");
+  slider.max = String(REFRESH_OPTIONS.length - 1);
+  const idx = Math.max(0, REFRESH_OPTIONS.indexOf(await getRefreshMin()));
+  slider.value = String(idx);
+  paintSlider(idx);
+}
+
+$("refresh-interval").addEventListener("input", (e) => paintSlider(Number(e.target.value)));
 $("refresh-interval").addEventListener("change", async (e) => {
   // Persisting re-arms the background alarm via storage.onChanged in background.js.
   await setRefreshMin(REFRESH_OPTIONS[Number(e.target.value)]);
