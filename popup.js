@@ -55,7 +55,7 @@ $("signout").addEventListener("click", async () => {
   await render();
 });
 
-$("refresh").addEventListener("click", loadDashboard);
+$("refresh").addEventListener("click", () => loadDashboard({ force: true }));
 
 $("repo-filter").addEventListener("change", async (e) => {
   repoFilter = e.target.value;
@@ -187,7 +187,11 @@ function openAndJump(url, newTab) {
   window.close();
 }
 
-async function loadDashboard() {
+// Skip the on-open background refresh when the cache is younger than this.
+// A manual refresh (force:true) always re-fetches.
+const FRESH_MS = 60_000;
+
+async function loadDashboard({ force = false } = {}) {
   const lists = $("lists");
   const err = $("dash-error");
   err.hidden = true;
@@ -208,6 +212,9 @@ async function loadDashboard() {
   }
   if (cached) {
     renderDashboard(cached);
+    // Cache is fresh and this isn't a manual refresh — show it and skip the
+    // network round trip entirely (no auto-update on open within the window).
+    if (!force && Date.now() - cached.ts < FRESH_MS) return;
     setUpdating(true);
   } else {
     lists.innerHTML = `<p class="muted">Loading…</p>`;
@@ -550,6 +557,69 @@ function jumpButton(url) {
   return btn;
 }
 
+const SVG = {
+  // check (plain checkmark, like GitHub's passing-checks tick)
+  check:
+    '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg>',
+  // x-circle-fill
+  x:
+    '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M2.343 13.657A8 8 0 1 1 13.658 2.343 8 8 0 0 1 2.343 13.657ZM6.03 4.97a.751.751 0 0 0-1.042.018.751.751 0 0 0-.018 1.042L6.94 8 4.97 9.97a.749.749 0 0 0 .326 1.275.749.749 0 0 0 .734-.215L8 9.06l1.97 1.97a.749.749 0 0 0 1.275-.326.749.749 0 0 0-.215-.734L9.06 8l1.97-1.97a.749.749 0 0 0-.326-1.275.749.749 0 0 0-.734.215L8 6.94Z"/></svg>',
+  // dot-fill (pending)
+  dot:
+    '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M8 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>',
+  // link-external (deployment)
+  external:
+    '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.854-1h4.146a.25.25 0 0 1 .25.25v4.146a.25.25 0 0 1-.427.177L13.03 4.03 9.28 7.78a.751.751 0 0 1-1.06-1.06l3.75-3.75-1.543-1.543A.25.25 0 0 1 10.604 1Z"/></svg>',
+};
+
+// StatusCheckRollup state → icon + color + label.
+const CHECKS = {
+  SUCCESS:  { icon: SVG.check, level: "success", label: "passed" },
+  FAILURE:  { icon: SVG.x,     level: "failure", label: "failed" },
+  ERROR:    { icon: SVG.x,     level: "failure", label: "errored" },
+  PENDING:  { icon: SVG.dot,   level: "pending", label: "running" },
+  EXPECTED: { icon: SVG.dot,   level: "pending", label: "queued" },
+};
+
+// Open a URL in a new tab (these are drill-down actions; keep the user's place).
+function openExternal(url) {
+  api.tabs.create({ url });
+  window.close();
+}
+
+// GitHub-style clickable CI icon: green check / red cross / amber dot, linking
+// to the PR's checks page.
+function checksBadge(state, prUrl) {
+  const c = CHECKS[state];
+  if (!c) return document.createTextNode("");
+  const btn = document.createElement("button");
+  btn.className = `checks ${c.level}`;
+  btn.innerHTML = c.icon;
+  btn.title = `CI checks: ${c.label} — view details`;
+  btn.setAttribute("aria-label", `CI checks ${c.label}`);
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openExternal(`${prUrl}/checks`);
+  });
+  return btn;
+}
+
+// Small external-link icon button to a PR's deployed environment.
+function deployButton(dep) {
+  const btn = document.createElement("button");
+  btn.className = "deploy";
+  btn.innerHTML = SVG.external;
+  btn.title = `Open deployment${dep.environment ? `: ${dep.environment}` : ""}`;
+  btn.setAttribute("aria-label", "Open deployment");
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openExternal(dep.url);
+  });
+  return btn;
+}
+
 function renderPr(pr) {
   const a = document.createElement("a");
   a.className = "pr";
@@ -577,12 +647,14 @@ function renderPr(pr) {
   text.textContent = pr.title;
   title.append(text);
   if (pr.requestedAt) title.append(ageBadge(pr.requestedAt));
+  if (pr.checks) title.append(checksBadge(pr.checks, pr.url));
   title.append(jumpButton(pr.url));
+  if (pr.deployment) title.append(deployButton(pr.deployment));
 
   const meta = document.createElement("div");
   meta.className = "pr-meta";
   const decision = pr.reviewDecision ? ` · ${DECISION_LABEL[pr.reviewDecision] ?? ""}` : "";
-  meta.textContent = `${pr.repository.nameWithOwner} #${pr.number} · @${pr.author?.login ?? "?"}${decision}`;
+  meta.append(`${pr.repository.nameWithOwner} #${pr.number} · @${pr.author?.login ?? "?"}${decision}`);
 
   a.append(title, meta);
   return a;

@@ -30,6 +30,9 @@ body {
   color: var(--fg);
   background: var(--bg);
 }
+/* Chrome drops a scroll container's padding-bottom when content overflows, so
+   keep the trailing gap inside the scroll flow on the list itself. */
+#lists { padding-bottom: 8px; }
 
 h1 { font-size: 15px; margin: 0 0 4px; }
 h2 {
@@ -254,6 +257,34 @@ header {
 .age.ok    { background: rgba(191, 135, 0, 0.18);  color: #bf8700; }
 .age.warn  { background: rgba(219, 109, 40, 0.20); color: #e16f24; }
 .age.stale { background: rgba(207, 34, 46, 0.20);  color: #e5534b; }
+
+/* CI checks status — small clickable icon (green check / red cross / amber dot). */
+.checks {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  padding: 0 1px;
+}
+.checks svg { display: block; }
+.checks:hover { border-color: transparent; background: none; opacity: 0.75; }
+.checks.success { color: #2da44e; }
+.checks.failure { color: #e5534b; }
+.checks.pending { color: #bf8700; }
+
+/* Deployment — small external-link icon button next to the comment button. */
+.deploy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--muted);
+}
+.deploy svg { display: block; }
+.deploy:hover { color: var(--accent); border-color: transparent; background: none; }
 
 .badge {
   font-size: 10px;

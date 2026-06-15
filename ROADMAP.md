@@ -31,8 +31,9 @@
 | A | ✅ **Pin PRs & issues** (user-requested) | M | med | `storage` (design below) |
 | O | ✅ **Blue dot on the toolbar icon** when there's a new unread notification | S | med | `chrome.action.setBadgeText`/`setBadgeBackgroundColor` + `alarms` to poll `/notifications` in the background |
 | P | ✅ **Highlight the currently open PR/issue** in the dropdown | S | med | parse the active tab URL (`parseGithubItem`), match rows, add `.current`. Jump button also skips navigation when the item is already open in the active tab |
-| Q | **Action/CI status + deployment link on PR rows** (building / failed / succeeded; click through to the deployment) | M | high | GraphQL `commits(last:1){ ... statusCheckRollup }` + `deployments`/`latestStatus.environmentUrl`; renders inline on each PR list item. Extends D |
+| Q | ✅ **Action/CI status + deployment link on PR rows** (building / failed / succeeded; click through to the deployment) | M | high | GraphQL `commits(last:1){ commit{ statusCheckRollup{state} deployments(last:1){nodes{environment latestStatus{environmentUrl}}} } }`, normalized to `pr.checks`/`pr.deployment` in `fetchDashboard`. Clickable CI icon (green check / red cross / amber dot → PR `/checks` page) + external-link deployment icon button in the row. Deployment falls back to a deploy/preview status-check context's target URL (Vercel/Netlify/etc. don't use the Deployments API). PR-only |
 | B | ✅ **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
+| R | **"Open code changes" button on PR rows** — per-row icon button opening the PR's "Files changed" diff (`${pr.url}/files`); current tab, ⌘/Ctrl → new tab, like the jump button. PR-only. Small GitHub "changes" icon (Octicons `diff` / `file-diff`) | S | med | client-side only; sits next to the jump button in `renderPr` |
 | C | **Quick-filter box** over the dashboard | S | med | client-side only |
 | D | **CI / checks status badges** on rows | S–M | high | extra GraphQL fields (`statusCheckRollup`, `mergeable`) |
 | E | **"What changed since I last looked"** badges | M | high | `{prId: lastSeen}` in `storage.local` |

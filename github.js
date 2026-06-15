@@ -60,6 +60,32 @@ const PR_FIELDS = `
       repository { nameWithOwner }
       author { login avatarUrl }
       reviewDecision
+      statusCommit: commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(last: 50) {
+                nodes {
+                  ... on StatusContext { context targetUrl }
+                }
+              }
+            }
+          }
+        }
+      }
+      deployCommits: commits(last: 20) {
+        nodes {
+          commit {
+            deployments(last: 1) {
+              nodes {
+                environment
+                latestStatus { environmentUrl state }
+              }
+            }
+          }
+        }
+      }
       timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {
         nodes {
           ... on ReviewRequestedEvent {
@@ -148,8 +174,48 @@ export async function fetchDashboard() {
       { key: "mentioned", label: "Mentioned",      data: data.issueMentioned },
     ],
   };
+
+  // Flatten CI status + latest deployment onto each PR so rendering is trivial
+  // and the (deeply nested) raw shape isn't what we cache.
+  for (const cat of result.prs)
+    for (const pr of (cat.data.nodes ?? []).filter(Boolean)) attachCiAndDeploy(pr);
+
   await writeDashboardCache(result);
   return result;
+}
+
+// pr.checks = StatusState ("SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED")
+// or null; pr.deployment = { url, environment } for the preview/deployed
+// environment, or null.
+function attachCiAndDeploy(pr) {
+  const rollup = pr.statusCommit?.nodes?.[0]?.commit?.statusCheckRollup;
+  pr.checks = rollup?.state ?? null;
+  pr.deployment = findDeployment(pr, rollup);
+}
+
+const DEPLOY_RE = /deploy|preview|vercel|netlify|render|surge|cloudflare|amplify|fly\.io|heroku/i;
+
+// Find the PR's live deployment URL. GitHub pins a deployment to a specific
+// commit, and preview/staging deploys often sit on an ancestor commit rather
+// than the PR head (so head-only `deployments` comes back empty) — scan the
+// recent commits newest-first for the first one with a live environment URL.
+// Fallback: integrations that skip the Deployments API (Vercel, Netlify, …)
+// post the URL in a status context's targetUrl instead.
+function findDeployment(pr, rollup) {
+  const commits = (pr.deployCommits?.nodes ?? []).map((n) => n?.commit).filter(Boolean);
+  for (const commit of commits.reverse()) {
+    const dep = (commit.deployments?.nodes ?? []).filter(Boolean).at(-1);
+    const st = dep?.latestStatus;
+    if (st?.environmentUrl && st.state !== "INACTIVE") {
+      return { url: st.environmentUrl, environment: dep.environment ?? "" };
+    }
+  }
+
+  const contexts = (rollup?.contexts?.nodes ?? []).filter((c) => c?.targetUrl);
+  for (const c of contexts.reverse()) {
+    if (DEPLOY_RE.test(c.context ?? "")) return { url: c.targetUrl, environment: c.context ?? "" };
+  }
+  return null;
 }
 
 // Unread notification threads, normalized for the popup. `repo` is the
