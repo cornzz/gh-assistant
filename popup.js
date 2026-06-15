@@ -1,5 +1,5 @@
 import { getToken, setToken, clearToken } from "./auth.js";
-import { fetchDashboard, fetchItemMeta, readDashboardCache, clearDashboardCache } from "./github.js";
+import { fetchDashboard, fetchPinStates, fetchItemMeta, readDashboardCache, clearDashboardCache } from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
 import { getSeenState, saveSeenState, isUpdated, emptySeen } from "./seen.js";
 
@@ -10,6 +10,8 @@ let dashboard = null;   // last rendered { login, prs, issues, notifications }
 let repoFilter = "";    // "" = all repositories
 let activeTab = "prs";  // "prs" | "issues"
 let pins = [];          // cached pin list from storage.sync
+let pinStates = {};     // url -> { state, isDraft } live state for pinned items
+const PIN_STATES_KEY = "pinStatesV1"; // cache so pin icons don't flash "open"
 let currentItem = null; // {type, owner, repo, number} of the active browser tab, or null
 let seenState = emptySeen(); // { initialized, seen: {url: updatedAt} } for "updated since last looked"
 
@@ -151,6 +153,7 @@ api.storage.onChanged.addListener((changes, area) => {
     pins = changes.pins.newValue ?? [];
     updatePinButton();
     if (dashboard) applyFilter();
+    refreshPinStates(); // pull live state for any newly pinned item
   }
 });
 
@@ -205,6 +208,11 @@ async function loadDashboard({ force = false } = {}) {
   // not stop the rest of the dashboard from rendering.
   pins = await getPins().catch(() => []);
 
+  // Paint pinned icons from the last-known state cache so they don't flash
+  // "open" before the network fetch lands, then refresh in the background.
+  ({ [PIN_STATES_KEY]: pinStates = {} } = await api.storage.local.get(PIN_STATES_KEY));
+  refreshPinStates();
+
   // Load the "seen" baseline for "updated since last looked" badges.
   seenState = await getSeenState().catch(() => emptySeen());
 
@@ -244,6 +252,18 @@ async function loadDashboard({ force = false } = {}) {
   } finally {
     setUpdating(false);
   }
+}
+
+// Fetch live state for the current pins, cache it, and re-render. Best-effort:
+// a failure leaves the previous (cached) states in place.
+function refreshPinStates() {
+  fetchPinStates(pins)
+    .then((states) => {
+      pinStates = states;
+      api.storage.local.set({ [PIN_STATES_KEY]: states }).catch(() => {});
+      if (dashboard) applyFilter(); // re-render pinned rows with correct icons
+    })
+    .catch((e) => console.error("pin state fetch failed:", e));
 }
 
 function setUpdating(on) {
@@ -415,7 +435,9 @@ function renderPinnedRow(p) {
   // deployment + updatedAt; the pin itself stores none, so fall back to it.
   const live = liveNodeFor(p);
   if (live && isUpdated(seenState, live)) title.append(updatedDot());
-  title.append(stateBadge(live ?? p, p.type));
+  // pinStates carries the authoritative open/merged/closed state (the dashboard
+  // is open-only, so `live` and `p` can only ever look "open").
+  title.append(stateBadge(pinStates[p.url] ?? live ?? p, p.type));
   const text = document.createElement("span");
   text.className = "pr-title-text";
   text.textContent = p.title;
@@ -680,11 +702,11 @@ const STATE = {
 // Resolve an item node to a STATE key from whatever fields are present.
 function stateKey(item, type) {
   const s = (item.state || "").toUpperCase();
-  if (type === "pr") {
-    if (item.isDraft) return "DRAFT";
-    if (s === "MERGED" || item.merged) return "MERGED";
-  }
+  if (s === "MERGED" || item.merged) return "MERGED";
   if (s === "CLOSED" || item.closed) return "CLOSED";
+  // Draft only applies to still-open PRs — GitHub keeps isDraft true even after
+  // a draft PR is closed/merged, so it must be checked after those states.
+  if (type === "pr" && item.isDraft) return "DRAFT";
   return "OPEN";
 }
 

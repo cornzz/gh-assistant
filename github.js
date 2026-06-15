@@ -140,6 +140,33 @@ export async function fetchItemMeta(owner, repo, number) {
   return { title: d.title, url: d.html_url, isPr: !!d.pull_request };
 }
 
+// Live state (OPEN / CLOSED / MERGED / DRAFT) for pinned items, keyed by url.
+// Pinned PRs/issues that are merged or closed never show up in the open-only
+// dashboard query, so without this they'd always render with the "open" icon.
+// One batched GraphQL round trip aliases each pin to its repository node.
+export async function fetchPinStates(pins) {
+  if (!pins.length) return {};
+  const fields = pins
+    .map(
+      (p, i) => `
+    p${i}: repository(owner: ${JSON.stringify(p.owner)}, name: ${JSON.stringify(p.repo)}) {
+      issueOrPullRequest(number: ${Number(p.number)}) {
+        __typename
+        ... on PullRequest { url state isDraft }
+        ... on Issue { url state }
+      }
+    }`
+    )
+    .join("");
+  const data = await gh(`query {${fields}\n}`);
+  const out = {};
+  pins.forEach((p, i) => {
+    const node = data[`p${i}`]?.issueOrPullRequest;
+    if (node?.url) out[node.url] = { state: node.state, isDraft: !!node.isDraft };
+  });
+  return out;
+}
+
 export async function fetchDashboard() {
   // Run the PR query and the notifications fetch concurrently. Notifications
   // are best-effort: a missing `notifications` token scope shouldn't blank the
