@@ -1,5 +1,14 @@
 import { getToken, setToken, clearToken } from "./auth.js";
-import { fetchDashboard, fetchPinStates, fetchItemMeta, readDashboardCache, clearDashboardCache } from "./github.js";
+import {
+  fetchDashboard,
+  fetchPinStates,
+  fetchItemMeta,
+  readDashboardCache,
+  clearDashboardCache,
+  setPullRequestDraft,
+  cancelPipeline,
+  rerunPipeline,
+} from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
 import { getSeenState, saveSeenState, isUpdated, emptySeen } from "./seen.js";
 
@@ -184,6 +193,95 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest(".menu")) setDropdown(null, false);
 });
 
+// ---- right-click context menu on PR rows ----
+// A single floating menu reused for whichever row was right-clicked. Actions
+// (mark ready/draft, cancel/rerun pipeline) hit the GitHub API then refresh.
+let ctxMenuEl = null;
+
+function closeCtxMenu() {
+  ctxMenuEl?.remove();
+  ctxMenuEl = null;
+}
+document.addEventListener("click", closeCtxMenu);
+document.addEventListener("scroll", closeCtxMenu, true);
+window.addEventListener("blur", closeCtxMenu);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtxMenu(); });
+
+// owner/repo for a PR node, preferring an explicit pin and falling back to the
+// node's "owner/repo" nameWithOwner.
+function ownerRepoOf(node, pin) {
+  if (pin) return { owner: pin.owner, repo: pin.repo };
+  const [owner, repo] = (node?.repository?.nameWithOwner ?? "/").split("/");
+  return { owner, repo };
+}
+
+// Build the action list for a PR node. Actions only apply to open PRs we have a
+// node id / head commit for; returns [] when nothing is actionable.
+function prMenuActions(node, pin) {
+  if (!node) return [];
+  const { owner, repo } = ownerRepoOf(node, pin);
+  const actions = [];
+
+  if (node.id) {
+    const draft = !!node.isDraft;
+    actions.push({
+      label: draft ? "Mark as ready for review" : "Convert to draft",
+      run: () => setPullRequestDraft(node.id, !draft),
+    });
+  }
+
+  if (node.headSha && owner && repo) {
+    const running = node.checks === "PENDING" || node.checks === "EXPECTED";
+    actions.push(
+      running
+        ? { label: "Cancel pipeline", run: () => cancelPipeline(owner, repo, node.headSha) }
+        : { label: "Re-run pipeline", run: () => rerunPipeline(owner, repo, node.headSha) }
+    );
+  }
+
+  return actions;
+}
+
+// Wire a right-click on a PR row to a context menu of the given actions.
+function attachContextMenu(rowEl, node, pin) {
+  rowEl.addEventListener("contextmenu", (e) => {
+    const actions = prMenuActions(node, pin);
+    if (!actions.length) return; // nothing to do — let the browser default menu show
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, actions);
+  });
+}
+
+function openCtxMenu(x, y, actions) {
+  closeCtxMenu();
+  const menu = document.createElement("div");
+  menu.className = "ctx-menu";
+  for (const action of actions) {
+    const btn = document.createElement("button");
+    btn.className = "ctx-item";
+    btn.textContent = action.label;
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      closeCtxMenu();
+      try {
+        await action.run();
+        await loadDashboard({ force: true }); // reflect the new state
+      } catch (err) {
+        const errEl = $("dash-error");
+        errEl.textContent = `Action failed: ${err.message}`;
+        errEl.hidden = false;
+      }
+    });
+    menu.append(btn);
+  }
+  // Position at the cursor, clamped so the menu stays inside the popup.
+  document.body.append(menu);
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - width - 4)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - height - 4)}px`;
+  ctxMenuEl = menu;
+}
+
 // Open a PR/issue and, once it's loaded, scroll to my last comment. The
 // background script handles the navigate → wait → inject sequence, so it keeps
 // running after this popup closes.
@@ -267,7 +365,9 @@ function refreshPinStates() {
 }
 
 function setUpdating(on) {
-  $("updating").hidden = !on;
+  const btn = $("refresh");
+  btn.classList.toggle("spinning", on);
+  btn.disabled = on;
 }
 
 async function openInCurrentTab(url) {
@@ -464,6 +564,9 @@ function renderPinnedRow(p) {
   meta.textContent = `${p.owner}/${p.repo} #${p.number}`;
 
   a.append(title, meta);
+  // Pinned PRs can act too, but only when the dashboard has a live node (open
+  // PRs you're involved in) carrying the id + head commit the actions need.
+  if (p.type === "pr" && live) attachContextMenu(a, live, p);
   return a;
 }
 
@@ -824,6 +927,7 @@ function renderPr(pr, type = "pr") {
   meta.append(`${pr.repository.nameWithOwner} #${pr.number} · @${pr.author?.login ?? "?"}${decision}`);
 
   a.append(title, meta);
+  if (type === "pr") attachContextMenu(a, pr);
   return a;
 }
 

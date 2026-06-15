@@ -98,6 +98,31 @@ header {
 #pin-btn:disabled { opacity: 0.4; cursor: default; }
 #pin-btn:disabled:hover { border-color: var(--border); }
 
+/* Refresh button: swap the glyph for a loading spinner while updating.
+   Both share the same 14px box so the button width doesn't jump on swap. */
+#refresh { display: inline-flex; align-items: center; justify-content: center; }
+#refresh .refresh-icon,
+#refresh .spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  line-height: 14px;
+  text-align: center;
+  vertical-align: middle;
+}
+#refresh .refresh-icon { font-size: 14px; }
+#refresh .spinner { display: none; }
+#refresh.spinning { cursor: default; }
+#refresh.spinning .refresh-icon { display: none; }
+#refresh.spinning .spinner {
+  display: inline-block;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
 /* Tabs (PRs / Issues). */
 .tabs {
   display: flex;
@@ -202,6 +227,29 @@ header {
   padding: 6px 8px;
 }
 .menu-item svg { display: block; }
+
+/* Right-click context menu on PR rows. Floats at the cursor (positioned in JS). */
+.ctx-menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 180px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.ctx-item {
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+  padding: 6px 8px;
+}
+.ctx-item:hover { border-color: transparent; background: var(--card); }
 
 #repo-filter {
   width: 100%;

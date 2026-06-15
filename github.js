@@ -30,11 +30,13 @@ export async function gh(query, variables = {}) {
 }
 
 // Authenticated GitHub REST call (notifications live in REST, not GraphQL).
-async function ghRest(path) {
+// `method` defaults to GET; non-GET calls (cancel/rerun pipeline) send no body.
+async function ghRest(path, { method = "GET" } = {}) {
   const token = await getToken();
   if (!token) throw new Error("NO_TOKEN");
 
   const res = await fetch(`${REST}${path}`, {
+    method,
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -44,6 +46,8 @@ async function ghRest(path) {
 
   if (res.status === 401) throw new Error("BAD_TOKEN");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // 202/204 (cancel, rerun) carry no JSON body.
+  if (res.status === 204 || res.status === 202) return null;
   return res.json();
 }
 
@@ -52,6 +56,7 @@ const PR_FIELDS = `
   issueCount
   nodes {
     ... on PullRequest {
+      id
       title
       number
       url
@@ -63,6 +68,7 @@ const PR_FIELDS = `
       statusCommit: commits(last: 1) {
         nodes {
           commit {
+            oid
             statusCheckRollup {
               state
               contexts(last: 50) {
@@ -215,8 +221,10 @@ export async function fetchDashboard() {
 // or null; pr.deployment = { url, environment } for the preview/deployed
 // environment, or null.
 function attachCiAndDeploy(pr) {
-  const rollup = pr.statusCommit?.nodes?.[0]?.commit?.statusCheckRollup;
+  const commit = pr.statusCommit?.nodes?.[0]?.commit;
+  const rollup = commit?.statusCheckRollup;
   pr.checks = rollup?.state ?? null;
+  pr.headSha = commit?.oid ?? null; // head commit, for cancel/rerun pipeline
   pr.deployment = findDeployment(pr, rollup);
 }
 
@@ -283,6 +291,54 @@ function reviewRequestedAt(pr, viewer) {
   const mine = events.filter((n) => n.requestedReviewer?.login === viewer);
   const pick = (mine.length ? mine : events).at(-1);
   return pick?.createdAt ?? pr.updatedAt ?? null;
+}
+
+// --- row actions (context menu) ---
+
+// Toggle a PR between draft and ready-for-review. `id` is the PullRequest's
+// GraphQL node id (from PR_FIELDS). Returns nothing; throws on failure.
+export async function setPullRequestDraft(id, draft) {
+  const mutation = draft
+    ? `mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId } }`
+    : `mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }`;
+  await gh(mutation, { id });
+}
+
+// GitHub Actions workflow runs are "in progress" in any of these statuses.
+const ACTIVE_RUN_STATUSES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
+
+// Workflow runs on the PR's head commit, newest first.
+async function workflowRunsForSha(owner, repo, sha) {
+  const d = await ghRest(`/repos/${owner}/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
+  return d?.workflow_runs ?? [];
+}
+
+// Cancel every in-progress workflow run on the PR's head commit. Returns the
+// number of runs a cancel was issued for.
+export async function cancelPipeline(owner, repo, sha) {
+  const active = (await workflowRunsForSha(owner, repo, sha)).filter((r) => ACTIVE_RUN_STATUSES.has(r.status));
+  for (const run of active) {
+    await ghRest(`/repos/${owner}/${repo}/actions/runs/${run.id}/cancel`, { method: "POST" });
+  }
+  return active.length;
+}
+
+// Re-run the latest workflow run per workflow on the PR's head commit (runs come
+// back newest-first, so the first seen per workflow_id is the latest). Returns
+// the number of runs a re-run was issued for.
+export async function rerunPipeline(owner, repo, sha) {
+  const runs = await workflowRunsForSha(owner, repo, sha);
+  const latestPerWorkflow = [];
+  const seen = new Set();
+  for (const run of runs) {
+    if (seen.has(run.workflow_id)) continue;
+    seen.add(run.workflow_id);
+    latestPerWorkflow.push(run);
+  }
+  for (const run of latestPerWorkflow) {
+    await ghRest(`/repos/${owner}/${repo}/actions/runs/${run.id}/rerun`, { method: "POST" });
+  }
+  return latestPerWorkflow.length;
 }
 
 // --- dashboard cache (stale-while-revalidate) ---
