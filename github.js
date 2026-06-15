@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV5"; // merged created+assigned into one category — invalidate old cache
+const CACHE_KEY = "dashboardCacheV6"; // added PR headRefName (deployment branch) — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -62,6 +62,7 @@ const PR_FIELDS = `
       url
       isDraft
       updatedAt
+      headRefName
       repository { nameWithOwner }
       author { login avatarUrl }
       reviewDecision
@@ -252,6 +253,7 @@ function attachCiAndDeploy(pr) {
   pr.checks = rollup?.state ?? null;
   pr.headSha = commit?.oid ?? null; // head commit, for cancel/rerun pipeline
   pr.deployment = findDeployment(pr, rollup);
+  if (pr.deployment) pr.deployment.branch = pr.headRefName ?? null;
 }
 
 const DEPLOY_RE = /deploy|preview|vercel|netlify|render|surge|cloudflare|amplify|fly\.io|heroku/i;

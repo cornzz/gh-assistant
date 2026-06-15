@@ -1120,7 +1120,7 @@ function deployButton(dep) {
   const btn = document.createElement("button");
   btn.className = "deploy";
   btn.innerHTML = SVG.external;
-  btn.title = `Open deployment${dep.environment ? `: ${dep.environment}` : ""}`;
+  btn.title = dep.branch ? `Open deployment: ${dep.branch}` : "Open deployment";
   btn.setAttribute("aria-label", "Open deployment");
   btn.addEventListener("click", (e) => {
     e.preventDefault();
