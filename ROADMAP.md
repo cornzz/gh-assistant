@@ -11,6 +11,9 @@
 - ✅ **Open in current tab** — plain click opens in the active tab; ⌘/Ctrl/middle-click → new tab.
 - ✅ **Review-age badge** — "how long ago a review was requested", color shifts older → redder (fresh <1d, ok <3d, warn <7d, stale ≥7d).
 - ✅ **Repo filter** — client-side `<select>` populated from repos in results, persisted across opens. Upgrade path: server-side `repo:` search qualifier.
+- ✅ **Notification inbox** — unread threads via REST `/notifications`, normalized to web URLs, reason badge + unread dot, shares the repo filter. Lives in a bell dropdown in the top bar with an unread-count badge. Best-effort: missing `notifications` scope degrades to an inline hint, doesn't blank the dashboard.
+- ✅ **PRs / Issues tabs** — top-bar tabs switch the dashboard between PRs (4 categories) and Issues (assigned/created/mentioned; review-requested is PR-only). Active tab persisted.
+- ✅ **Pin PRs & issues** — top-bar pin button toggles the PR/issue open in the active browser tab; "📌 Pinned" section per tab with inline unpin. Stored in `storage.sync` ({type,owner,repo,number,title,url,pinnedAt}), live via `storage.onChanged`. Upgrade path: hydrate live state via batched `nodes(ids:)`.
 
 ## Constraints (every idea must respect these)
 
@@ -24,8 +27,9 @@
 
 | # | Feature | Effort | Wow | Needs |
 |---|---------|--------|-----|-------|
-| A | **Pin PRs & issues** (user-requested) | M | med | `storage` (design below) |
-| B | **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
+| A | ✅ **Pin PRs & issues** (user-requested) | M | med | `storage` (design below) |
+| O | **Blue dot on the toolbar icon** when there's a new unread notification | S | med | `chrome.action.setBadgeText`/`setBadgeBackgroundColor` + `alarms` to poll `/notifications` in the background |
+| B | ✅ **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
 | C | **Quick-filter box** over the dashboard | S | med | client-side only |
 | D | **CI / checks status badges** on rows | S–M | high | extra GraphQL fields (`statusCheckRollup`, `mergeable`) |
 | E | **"What changed since I last looked"** badges | M | high | `{prId: lastSeen}` in `storage.local` |

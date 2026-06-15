@@ -5,7 +5,8 @@ import { getToken } from "./auth.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
-const CACHE_KEY = "dashboardCache";
+const REST = "https://api.github.com";
+const CACHE_KEY = "dashboardCacheV2"; // shape changed (prs/issues split) — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -26,6 +27,24 @@ export async function gh(query, variables = {}) {
   const json = await res.json();
   if (json.errors?.length) throw new Error(json.errors[0].message);
   return json.data;
+}
+
+// Authenticated GitHub REST call (notifications live in REST, not GraphQL).
+async function ghRest(path) {
+  const token = await getToken();
+  if (!token) throw new Error("NO_TOKEN");
+
+  const res = await fetch(`${REST}${path}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+  });
+
+  if (res.status === 401) throw new Error("BAD_TOKEN");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
 // Fields pulled for every PR in every category.
@@ -56,38 +75,111 @@ const PR_FIELDS = `
   }
 `;
 
-// One round trip for all four categories + the logged-in user.
-const DASHBOARD_QUERY = `
-  query {
-    viewer { login }
-    reviewRequested: search(query: "is:open is:pr review-requested:@me", type: ISSUE, first: 30) { ${PR_FIELDS} }
-    assigned:        search(query: "is:open is:pr assignee:@me",         type: ISSUE, first: 30) { ${PR_FIELDS} }
-    created:         search(query: "is:open is:pr author:@me",           type: ISSUE, first: 30) { ${PR_FIELDS} }
-    mentioned:       search(query: "is:open is:pr mentions:@me",         type: ISSUE, first: 30) { ${PR_FIELDS} }
+// Issues carry no draft/review-decision/review-request data, so they get a
+// leaner field set.
+const ISSUE_FIELDS = `
+  issueCount
+  nodes {
+    ... on Issue {
+      title
+      number
+      url
+      updatedAt
+      repository { nameWithOwner }
+      author { login avatarUrl }
+    }
   }
 `;
 
+// One round trip for every category + the logged-in user. Issues have no
+// "review requested" category (that qualifier is PR-only on GitHub).
+const DASHBOARD_QUERY = `
+  query {
+    viewer { login }
+    prReviewRequested: search(query: "is:open is:pr review-requested:@me", type: ISSUE, first: 30) { ${PR_FIELDS} }
+    prAssigned:        search(query: "is:open is:pr assignee:@me",         type: ISSUE, first: 30) { ${PR_FIELDS} }
+    prCreated:         search(query: "is:open is:pr author:@me",           type: ISSUE, first: 30) { ${PR_FIELDS} }
+    prMentioned:       search(query: "is:open is:pr mentions:@me",         type: ISSUE, first: 30) { ${PR_FIELDS} }
+    issueAssigned:     search(query: "is:open is:issue assignee:@me",      type: ISSUE, first: 30) { ${ISSUE_FIELDS} }
+    issueCreated:      search(query: "is:open is:issue author:@me",        type: ISSUE, first: 30) { ${ISSUE_FIELDS} }
+    issueMentioned:    search(query: "is:open is:issue mentions:@me",      type: ISSUE, first: 30) { ${ISSUE_FIELDS} }
+  }
+`;
+
+// REST lookup for a single PR/issue's title + canonical web URL, used when
+// pinning the item open in the current browser tab. The /issues/ endpoint
+// serves PRs too (a `pull_request` field marks them).
+export async function fetchItemMeta(owner, repo, number) {
+  const d = await ghRest(`/repos/${owner}/${repo}/issues/${number}`);
+  return { title: d.title, url: d.html_url, isPr: !!d.pull_request };
+}
+
 export async function fetchDashboard() {
-  const data = await gh(DASHBOARD_QUERY);
+  // Run the PR query and the notifications fetch concurrently. Notifications
+  // are best-effort: a missing `notifications` token scope shouldn't blank the
+  // whole dashboard, so we degrade to an empty inbox instead of throwing.
+  const [data, notifications] = await Promise.all([
+    gh(DASHBOARD_QUERY),
+    fetchNotifications().catch((e) => {
+      if (e.message === "BAD_TOKEN") throw e;
+      return { items: [], error: e.message };
+    }),
+  ]);
   const viewer = data.viewer.login;
 
   // Stamp each review-requested PR with when the review was actually requested
   // of the current user, so the popup can show a "how long ago" badge.
-  for (const pr of (data.reviewRequested.nodes ?? []).filter(Boolean)) {
+  for (const pr of (data.prReviewRequested.nodes ?? []).filter(Boolean)) {
     pr.requestedAt = reviewRequestedAt(pr, viewer);
   }
 
   const result = {
     login: viewer,
-    categories: [
-      { key: "reviewRequested", label: "Review requested", data: data.reviewRequested },
-      { key: "assigned",        label: "Assigned to me",    data: data.assigned },
-      { key: "created",         label: "Created by me",     data: data.created },
-      { key: "mentioned",       label: "Mentioned",         data: data.mentioned },
+    notifications,
+    prs: [
+      { key: "reviewRequested", label: "Review requested", data: data.prReviewRequested },
+      { key: "assigned",        label: "Assigned to me",    data: data.prAssigned },
+      { key: "created",         label: "Created by me",     data: data.prCreated },
+      { key: "mentioned",       label: "Mentioned",         data: data.prMentioned },
+    ],
+    issues: [
+      { key: "assigned",  label: "Assigned to me", data: data.issueAssigned },
+      { key: "created",   label: "Created by me",  data: data.issueCreated },
+      { key: "mentioned", label: "Mentioned",      data: data.issueMentioned },
     ],
   };
   await writeDashboardCache(result);
   return result;
+}
+
+// Unread notification threads, normalized for the popup. `repo` is the
+// nameWithOwner so the dashboard's repo filter applies uniformly.
+export async function fetchNotifications() {
+  const threads = await ghRest("/notifications?per_page=50");
+  const items = (threads ?? []).map((t) => ({
+    id: t.id,
+    title: t.subject?.title ?? "(untitled)",
+    repo: t.repository?.full_name ?? "",
+    reason: t.reason ?? "",
+    type: t.subject?.type ?? "",
+    unread: t.unread !== false,
+    updatedAt: t.updated_at ?? null,
+    url: notificationHtmlUrl(t),
+  }));
+  return { items };
+}
+
+// The REST subject.url is an API URL; turn it into a github.com web URL. Falls
+// back to the repo page when the subject has no addressable URL (e.g. some
+// Discussion / CI notifications).
+function notificationHtmlUrl(t) {
+  const apiUrl = t.subject?.url;
+  const repoUrl = `https://github.com/${t.repository?.full_name ?? ""}`;
+  if (!apiUrl) return repoUrl;
+  return apiUrl
+    .replace("https://api.github.com/repos/", "https://github.com/")
+    .replace("/pulls/", "/pull/")
+    .replace("/commits/", "/commit/");
 }
 
 // Most recent ReviewRequestedEvent addressed to the viewer (timelineItems come

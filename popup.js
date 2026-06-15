@@ -1,11 +1,15 @@
 import { getToken, setToken, clearToken } from "./auth.js";
-import { fetchDashboard, readDashboardCache, clearDashboardCache } from "./github.js";
+import { fetchDashboard, fetchItemMeta, readDashboardCache, clearDashboardCache } from "./github.js";
+import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 
-let dashboard = null; // last rendered { login, categories }
-let repoFilter = "";  // "" = all repositories
+let dashboard = null;   // last rendered { login, prs, issues, notifications }
+let repoFilter = "";    // "" = all repositories
+let activeTab = "prs";  // "prs" | "issues"
+let pins = [];          // cached pin list from storage.sync
+let currentItem = null; // {type, owner, repo, number} of the active browser tab, or null
 
 function show(view) {
   $("signin").hidden = view !== "signin";
@@ -15,6 +19,11 @@ function show(view) {
 async function render() {
   if (await getToken()) {
     show("dashboard");
+    ({ activeTab = "prs" } = await api.storage.local.get("activeTab"));
+    reflectTabs();
+    // Pin-button setup must never block the dashboard — run it independently so
+    // a tabs/storage.sync hiccup can't leave the lists empty.
+    initPinButton().catch((e) => console.error("pin button init failed:", e));
     await loadDashboard();
   } else {
     show("signin");
@@ -51,20 +60,104 @@ $("repo-filter").addEventListener("change", async (e) => {
   applyFilter();
 });
 
-// ---- top-right menu (repo filter + sign out) ----
-function setMenu(open) {
-  $("menu-panel").hidden = !open;
-  $("menu-btn").setAttribute("aria-expanded", String(open));
+// ---- tabs (PRs / Issues) ----
+function reflectTabs() {
+  $("tab-prs").setAttribute("aria-selected", String(activeTab === "prs"));
+  $("tab-issues").setAttribute("aria-selected", String(activeTab === "issues"));
 }
 
-$("menu-btn").addEventListener("click", (e) => {
-  e.stopPropagation();
-  setMenu($("menu-panel").hidden);
+function setActiveTab(tab) {
+  if (tab === activeTab) return;
+  activeTab = tab;
+  reflectTabs();
+  api.storage.local.set({ activeTab: tab });
+  applyFilter();
+}
+
+$("tab-prs").addEventListener("click", () => setActiveTab("prs"));
+$("tab-issues").addEventListener("click", () => setActiveTab("issues"));
+
+// ---- pin button (pins the PR/issue open in the active browser tab) ----
+async function initPinButton() {
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  currentItem = parseGithubItem(tab?.url);
+  pins = await getPins();
+  updatePinButton();
+}
+
+function isPinned(item) {
+  return !!item && pins.some((p) => pinKey(p) === pinKey(item));
+}
+
+function updatePinButton() {
+  const btn = $("pin-btn");
+  if (!currentItem) {
+    btn.disabled = true;
+    btn.classList.remove("active");
+    btn.setAttribute("aria-pressed", "false");
+    btn.title = "Open a PR or issue tab to pin it";
+    return;
+  }
+  const pinned = isPinned(currentItem);
+  btn.disabled = false;
+  btn.classList.toggle("active", pinned);
+  btn.setAttribute("aria-pressed", String(pinned));
+  const what = currentItem.type === "pr" ? "PR" : "issue";
+  btn.title = pinned ? `Unpin this ${what}` : `Pin this ${what}`;
+}
+
+$("pin-btn").addEventListener("click", async () => {
+  if (!currentItem) return;
+  const btn = $("pin-btn");
+  if (isPinned(currentItem)) {
+    await removePin(currentItem);
+    return; // storage.onChanged re-renders + refreshes the button
+  }
+  btn.disabled = true;
+  try {
+    const meta = await fetchItemMeta(currentItem.owner, currentItem.repo, currentItem.number);
+    await addPin({ ...currentItem, title: meta.title, url: meta.url, pinnedAt: Date.now() });
+  } catch (e) {
+    btn.disabled = false;
+    btn.title = `Couldn't pin: ${e.message}`;
+  }
 });
 
-// Click anywhere outside the menu closes it.
+// Pins live in storage.sync; keep the popup in sync if they change (here or on
+// another device / tab).
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync" && changes.pins) {
+    pins = changes.pins.newValue ?? [];
+    updatePinButton();
+    if (dashboard) applyFilter();
+  }
+});
+
+// ---- top-bar dropdowns (notifications + the ⋯ menu) ----
+const DROPDOWNS = [
+  { btn: "notif-btn", panel: "notif-panel" },
+  { btn: "menu-btn", panel: "menu-panel" },
+];
+
+// Open one panel (or close all). Opening a dropdown closes any other.
+function setDropdown(panelId, open) {
+  for (const d of DROPDOWNS) {
+    const on = d.panel === panelId && open;
+    $(d.panel).hidden = !on;
+    $(d.btn).setAttribute("aria-expanded", String(on));
+  }
+}
+
+for (const d of DROPDOWNS) {
+  $(d.btn).addEventListener("click", (e) => {
+    e.stopPropagation();
+    setDropdown(d.panel, $(d.panel).hidden);
+  });
+}
+
+// Click anywhere outside a dropdown closes them.
 document.addEventListener("click", (e) => {
-  if (!$("menu-panel").hidden && !e.target.closest(".menu")) setMenu(false);
+  if (!e.target.closest(".menu")) setDropdown(null, false);
 });
 
 $("load-comments").addEventListener("click", async () => {
@@ -84,8 +177,17 @@ async function loadDashboard() {
   // Restore the saved repo filter so it applies to both cached and fresh data.
   ({ repoFilter = "" } = await api.storage.local.get("repoFilter"));
 
+  // Load pins for the "Pinned" section. Resilient: a storage.sync failure must
+  // not stop the rest of the dashboard from rendering.
+  pins = await getPins().catch(() => []);
+
   // 1. Paint cached data instantly so the popup never shows a blank "Loading…".
-  const cached = await readDashboardCache();
+  //    Ignore (and clear) any cache that predates the current data shape.
+  let cached = await readDashboardCache();
+  if (cached && (!cached.prs || !cached.issues)) {
+    await clearDashboardCache();
+    cached = null;
+  }
   if (cached) {
     renderDashboard(cached);
     setUpdating(true);
@@ -135,9 +237,11 @@ function renderDashboard(data) {
 // the dropdown only ever offers repos you have something in.
 function populateRepoOptions(data) {
   const repos = new Set();
-  for (const cat of data.categories)
-    for (const pr of (cat.data.nodes ?? []).filter(Boolean))
-      repos.add(pr.repository.nameWithOwner);
+  for (const cat of [...(data.prs ?? []), ...(data.issues ?? [])])
+    for (const item of (cat.data?.nodes ?? []).filter(Boolean))
+      if (item.repository) repos.add(item.repository.nameWithOwner);
+  for (const n of data.notifications?.items ?? []) if (n.repo) repos.add(n.repo);
+  for (const p of pins) repos.add(`${p.owner}/${p.repo}`);
 
   // Drop a stale selection if that repo is no longer present.
   if (repoFilter && !repos.has(repoFilter)) repoFilter = "";
@@ -159,19 +263,194 @@ function populateRepoOptions(data) {
 
 function applyFilter() {
   if (!dashboard) return;
+  renderNotifications();
   const lists = $("lists");
   lists.innerHTML = "";
-  for (const cat of dashboard.categories) {
+
+  // Pinned items of the active tab's type come first.
+  lists.appendChild(renderPinned());
+
+  const categories = (activeTab === "prs" ? dashboard.prs : dashboard.issues) ?? [];
+  for (const cat of categories) {
     if (!repoFilter) {
       lists.appendChild(renderCategory(cat));
       continue;
     }
-    const nodes = (cat.data.nodes ?? []).filter(
-      (pr) => pr && pr.repository.nameWithOwner === repoFilter
+    const nodes = (cat.data?.nodes ?? []).filter(
+      (item) => item && item.repository?.nameWithOwner === repoFilter
     );
     // Override issueCount so the heading reflects the filtered count.
     lists.appendChild(renderCategory({ ...cat, data: { issueCount: nodes.length, nodes } }));
   }
+}
+
+// "Pinned" section for the active tab — pinned PRs on the PRs tab, pinned
+// issues on the Issues tab. Honors the repo filter.
+function renderPinned() {
+  const type = activeTab === "prs" ? "pr" : "issue";
+  let items = pins.filter((p) => p.type === type);
+  if (repoFilter) items = items.filter((p) => `${p.owner}/${p.repo}` === repoFilter);
+  items = items.slice().sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
+
+  const section = document.createElement("section");
+  section.className = "category";
+  const heading = document.createElement("h2");
+  heading.append("📌 Pinned");
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = items.length;
+  heading.append(" ", count);
+  section.append(heading);
+
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = type === "pr" ? "No pinned PRs." : "No pinned issues.";
+    section.append(empty);
+    return section;
+  }
+  for (const p of items) section.append(renderPinnedRow(p));
+  return section;
+}
+
+function renderPinnedRow(p) {
+  const a = document.createElement("a");
+  a.className = "pr";
+  a.href = p.url;
+  a.rel = "noopener";
+  a.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.button !== 0) return;
+    e.preventDefault();
+    openInCurrentTab(p.url);
+  });
+
+  const title = document.createElement("div");
+  title.className = "pr-title";
+  const text = document.createElement("span");
+  text.className = "pr-title-text";
+  text.textContent = p.title;
+  title.append(text);
+
+  const unpin = document.createElement("button");
+  unpin.className = "unpin";
+  unpin.title = "Unpin";
+  unpin.setAttribute("aria-label", "Unpin");
+  unpin.textContent = "×";
+  unpin.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    removePin(p); // storage.onChanged re-renders
+  });
+  title.append(unpin);
+
+  const meta = document.createElement("div");
+  meta.className = "pr-meta";
+  meta.textContent = `${p.owner}/${p.repo} #${p.number}`;
+
+  a.append(title, meta);
+  return a;
+}
+
+// Reason → short, friendly label for the badge on each notification row.
+const REASON_LABEL = {
+  review_requested: "review",
+  assign: "assigned",
+  mention: "mention",
+  team_mention: "team",
+  author: "author",
+  comment: "comment",
+  state_change: "state",
+  subscribed: "watching",
+  ci_activity: "CI",
+  manual: "manual",
+};
+
+function renderNotifications() {
+  const wrap = $("notifications");
+  wrap.innerHTML = "";
+  const notif = dashboard.notifications;
+
+  // Bell badge reflects TOTAL unread across all repos (a true inbox count),
+  // independent of the repo filter applied to the panel contents below.
+  const badge = $("notif-count");
+  const totalUnread = (notif?.items ?? []).filter((n) => n.unread).length;
+  badge.hidden = totalUnread === 0;
+  badge.textContent = totalUnread > 99 ? "99+" : String(totalUnread);
+
+  if (!notif) return;
+
+  const items = (notif.items ?? []).filter(
+    (n) => !repoFilter || n.repo === repoFilter
+  );
+
+  const section = document.createElement("section");
+  section.className = "category";
+  const heading = document.createElement("h2");
+  heading.append("Notifications");
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = items.length;
+  heading.append(" ", count);
+  section.append(heading);
+
+  if (notif.error) {
+    const e = document.createElement("p");
+    e.className = "muted";
+    e.textContent = `Couldn't load (${notif.error}). Add the "notifications" scope to your token.`;
+    section.append(e);
+    wrap.append(section);
+    return;
+  }
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "Nothing unread.";
+    section.append(empty);
+    wrap.append(section);
+    return;
+  }
+
+  for (const n of items) section.append(renderNotification(n));
+  wrap.append(section);
+}
+
+function renderNotification(n) {
+  const a = document.createElement("a");
+  a.className = "pr notif";
+  a.href = n.url;
+  a.rel = "noopener";
+  a.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.button !== 0) return;
+    e.preventDefault();
+    openInCurrentTab(n.url);
+  });
+
+  const title = document.createElement("div");
+  title.className = "pr-title";
+  if (n.unread) {
+    const dot = document.createElement("span");
+    dot.className = "notif-dot";
+    dot.title = "Unread";
+    title.append(dot);
+  }
+  const text = document.createElement("span");
+  text.className = "pr-title-text";
+  text.textContent = n.title;
+  title.append(text);
+  if (n.reason) {
+    const reason = document.createElement("span");
+    reason.className = "badge";
+    reason.textContent = REASON_LABEL[n.reason] ?? n.reason.replace(/_/g, " ");
+    title.append(reason);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "pr-meta";
+  const age = n.updatedAt ? ` · ${humanizeAge(Date.now() - new Date(n.updatedAt).getTime())}` : "";
+  meta.textContent = `${n.repo}${age}`;
+
+  a.append(title, meta);
+  return a;
 }
 
 function renderCategory(cat) {
@@ -182,11 +461,11 @@ function renderCategory(cat) {
   heading.append(cat.label);
   const count = document.createElement("span");
   count.className = "count";
-  count.textContent = cat.data.issueCount;
+  count.textContent = cat.data?.issueCount ?? 0;
   heading.append(" ", count);
   section.append(heading);
 
-  const nodes = cat.data.nodes.filter(Boolean);
+  const nodes = (cat.data?.nodes ?? []).filter(Boolean);
   if (nodes.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
