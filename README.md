@@ -1,8 +1,43 @@
-# GitHub: Load All PR Comments
+# GitHub Assistant
 
-A tiny Firefox extension. Click its toolbar button on a GitHub pull request and
-it keeps clicking the **Load more…** button (`.ajax-pagination-btn`) once per
-second until every comment in the timeline is loaded.
+A tiny Firefox/Chrome extension that puts your GitHub workday in one popup: the
+PRs and issues you need to review, are assigned, created, or are mentioned in —
+plus quick actions and a one-click "load all comments and jump to my last one"
+on any PR. No backend; it talks to the GitHub API with a personal access token.
+
+## Features
+
+**Dashboard**
+- One GraphQL query builds a dashboard of PRs (review-requested / assigned / created / mentioned) and issues (assigned / created / mentioned).
+- Top-bar tabs switch between Pull requests and Issues (the active tab is remembered).
+- Opens instantly from a local cache, then revalidates in the background (stale-while-revalidate).
+- Plain-click a row to open it in the current tab; ⌘/Ctrl/middle-click opens it in a new tab.
+- The PR/issue currently open in the active browser tab is highlighted in the list.
+
+**Background sync & notifications**
+- A background alarm re-fetches the dashboard on a chosen interval and lights a blue dot on the toolbar icon when something changed (a new/updated PR or issue, or an unread mention).
+- A slider in the ⋯ menu sets that refresh interval (1m / 5m / 15m / 30m / 1h).
+- The bell dropdown lists your most recent @-mentions (4 at a time, with "Load more"), with an unread dot on the button and on unread rows.
+
+**Staying on top of changes**
+- A blue dot marks any PR/issue updated since you last opened it; click the dot to dismiss it without opening the item.
+- An "Unread only" toggle filters the list down to just those changed items.
+
+**Per-row info & actions**
+- Each PR row shows its CI/checks status (passing / failing / running) linking to the checks page, and a deployment link when one is found.
+- A "code changes" button opens the PR's Files-changed diff, and a "jump" button opens the item, loads every comment, and scrolls to your last comment.
+- Review-requested PRs show a color-coded "how long ago" age badge.
+- Right-click a row to pin/unpin it, mark a PR ready / convert to draft, or cancel / re-run its pipeline.
+
+**Pins, filtering & search**
+- Pin any PR or issue (top-bar button for the open tab, or right-click a row) into a "📌 Pinned" section that syncs across machines.
+- Filter the dashboard by repository, or press ⌘/Ctrl+F for a search bar that filters rows by title, repo, number, or author.
+
+## Setup
+
+On first run, paste a GitHub [personal access token](https://github.com/settings/tokens/new?scopes=repo,read:user,notifications)
+(the popup links to a pre-scoped creation page). Recommended scopes: `repo`,
+`read:user`, and `notifications` (for the mentions/unread features).
 
 ## Load it in Firefox (temporary)
 
@@ -10,8 +45,8 @@ second until every comment in the timeline is loaded.
 2. Click **Load Temporary Add-on…**
 3. Select the `manifest.json` file in this folder.
 
-The button appears in the toolbar. Open a PR, click it, done. Temporary add-ons
-are removed when Firefox restarts — reload the same way next time.
+The button appears in the toolbar. Temporary add-ons are removed when Firefox
+restarts — reload the same way next time.
 
 ## Load it in Chrome (unpacked)
 
@@ -23,14 +58,14 @@ Pin the icon from the puzzle-piece menu if you want it always visible. Unpacked
 extensions persist across restarts but show a "Developer mode extensions"
 warning on startup — that's normal.
 
-Chrome will print two harmless warnings when loading: one about the
+Chrome prints two harmless warnings when loading: one about the
 `background.scripts` key and one about `browser_specific_settings`. Both exist
 so the same folder also works in Firefox; Chrome ignores them and uses
-`service_worker` instead. The extension works fine.
+`background.service_worker` instead.
 
-> Same folder works in both browsers — Firefox uses `background.scripts`,
-> Chrome uses `background.service_worker`, and the code uses the `chrome.*` API
-> namespace (supported by both).
+> Same folder works in both browsers — Firefox uses `background.scripts`, Chrome
+> uses `background.service_worker`, both as ES modules, and the code uses the
+> `chrome.*` API namespace (supported by both).
 
 ## Make it permanent (optional)
 
