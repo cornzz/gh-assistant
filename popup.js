@@ -51,6 +51,22 @@ $("repo-filter").addEventListener("change", async (e) => {
   applyFilter();
 });
 
+// ---- top-right menu (repo filter + sign out) ----
+function setMenu(open) {
+  $("menu-panel").hidden = !open;
+  $("menu-btn").setAttribute("aria-expanded", String(open));
+}
+
+$("menu-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  setMenu($("menu-panel").hidden);
+});
+
+// Click anywhere outside the menu closes it.
+document.addEventListener("click", (e) => {
+  if (!$("menu-panel").hidden && !e.target.closest(".menu")) setMenu(false);
+});
+
 $("load-comments").addEventListener("click", async () => {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   if (!tab) return;

@@ -35,14 +35,26 @@
           <span id="updating" class="muted" hidden>updating…</span>
           <button id="load-comments" title="Load all comments on the current PR">Load comments</button>
           <button id="refresh" title="Refresh">↻</button>
-          <button id="signout" title="Sign out">Sign out</button>
+          <div class="menu">
+            <button id="menu-btn" title="Menu" aria-label="Menu" aria-haspopup="true" aria-expanded="false">⋯</button>
+            <div id="menu-panel" class="menu-panel" hidden>
+              <label class="menu-label" for="repo-filter">Repository</label>
+              <select id="repo-filter" title="Filter by repository">
+                <option value="">All repositories</option>
+              </select>
+              <button id="signout" class="menu-item" title="Sign out" aria-label="Sign out">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M2 2.75A1.75 1.75 0 0 1 3.75 1h4.5a.75.75 0 0 1 0 1.5h-4.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h4.5a.75.75 0 0 1 0 1.5h-4.5A1.75 1.75 0 0 1 2 13.25Zm9.97 2.47a.75.75 0 0 1 1.06 0l2.25 2.25a.75.75 0 0 1 0 1.06l-2.25 2.25a.75.75 0 1 1-1.06-1.06l.97-.97H6.75a.75.75 0 0 1 0-1.5h5.19l-.97-.97a.75.75 0 0 1 0-1.06Z"
+                  />
+                </svg>
+                <span>Sign out</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
-      <div class="filter-row">
-        <select id="repo-filter" title="Filter by repository">
-          <option value="">All repositories</option>
-        </select>
-      </div>
       <div id="lists"></div>
       <p id="dash-error" class="error" hidden></p>
     </section>
