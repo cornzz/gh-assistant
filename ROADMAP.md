@@ -4,7 +4,8 @@
 
 ## Done / in progress
 
-- ✅ **Load all comments** — inject script, click "Load more" until the PR timeline is fully loaded.
+- ✅ **Open & jump to my last comment** — per-row button on every PR/issue (and pinned) row: opens the item (current tab, or ⌘/Ctrl → new tab), waits for load, loads all paginated comments, then scrolls to and highlights the viewer's last comment (conversation or review). Background does navigate → wait-for-complete → inject. Page `user-login` meta, falling back to the token's login.
+- ✅ **Notification dot** — background `alarms` poll (1 min) of `/notifications`; blue dot on the toolbar icon when unread threads exist. Popup pushes an instant update (`setDot` message) when it fetches.
 - ✅ **PAT sign-in** — paste a token, stored in `chrome.storage.local`; single swap-in point for OAuth later (`auth.js`).
 - ✅ **PR dashboard** — one GraphQL query, four categories: Review requested / Assigned / Created / Mentioned. Rows show repo, #, author, draft badge, review decision.
 - ✅ **Instant popup (cache)** — stale-while-revalidate: paint last result from `storage.local`, refresh in background.
@@ -28,7 +29,9 @@
 | # | Feature | Effort | Wow | Needs |
 |---|---------|--------|-----|-------|
 | A | ✅ **Pin PRs & issues** (user-requested) | M | med | `storage` (design below) |
-| O | **Blue dot on the toolbar icon** when there's a new unread notification | S | med | `chrome.action.setBadgeText`/`setBadgeBackgroundColor` + `alarms` to poll `/notifications` in the background |
+| O | ✅ **Blue dot on the toolbar icon** when there's a new unread notification | S | med | `chrome.action.setBadgeText`/`setBadgeBackgroundColor` + `alarms` to poll `/notifications` in the background |
+| P | ✅ **Highlight the currently open PR/issue** in the dropdown | S | med | parse the active tab URL (`parseGithubItem`), match rows, add `.current`. Jump button also skips navigation when the item is already open in the active tab |
+| Q | **Action/CI status + deployment link on PR rows** (building / failed / succeeded; click through to the deployment) | M | high | GraphQL `commits(last:1){ ... statusCheckRollup }` + `deployments`/`latestStatus.environmentUrl`; renders inline on each PR list item. Extends D |
 | B | ✅ **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
 | C | **Quick-filter box** over the dashboard | S | med | client-side only |
 | D | **CI / checks status badges** on rows | S–M | high | extra GraphQL fields (`statusCheckRollup`, `mergeable`) |

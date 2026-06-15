@@ -127,6 +127,19 @@ header {
 }
 .unpin:hover { color: #d1242f; border-color: transparent; background: none; }
 
+/* In-row "open & jump to my last comment" button. */
+.jump {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--muted);
+}
+.jump svg { display: block; }
+.jump:hover { color: var(--accent); border-color: transparent; background: none; }
+
 .menu { position: relative; }
 .menu-panel {
   position: absolute;
@@ -207,6 +220,11 @@ header {
   background: var(--card);
 }
 .pr:hover { border-color: var(--accent); text-decoration: none; }
+/* The PR/issue currently open in the active tab. */
+.pr.current {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
 .pr-title {
   display: flex;
   align-items: center;

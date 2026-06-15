@@ -21,8 +21,11 @@ async function render() {
     show("dashboard");
     ({ activeTab = "prs" } = await api.storage.local.get("activeTab"));
     reflectTabs();
+    // Resolve the active tab's item first (cheap, safe) so rows can highlight
+    // the currently-open PR/issue on first paint.
+    await resolveCurrentItem();
     // Pin-button setup must never block the dashboard — run it independently so
-    // a tabs/storage.sync hiccup can't leave the lists empty.
+    // a storage.sync hiccup can't leave the lists empty.
     initPinButton().catch((e) => console.error("pin button init failed:", e));
     await loadDashboard();
   } else {
@@ -78,15 +81,31 @@ $("tab-prs").addEventListener("click", () => setActiveTab("prs"));
 $("tab-issues").addEventListener("click", () => setActiveTab("issues"));
 
 // ---- pin button (pins the PR/issue open in the active browser tab) ----
+// Parse the active tab's URL into {type,owner,repo,number} (or null). Used for
+// the pin button, row highlighting, and the "already open" jump short-circuit.
+async function resolveCurrentItem() {
+  try {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    currentItem = parseGithubItem(tab?.url);
+  } catch {
+    currentItem = null;
+  }
+}
+
 async function initPinButton() {
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  currentItem = parseGithubItem(tab?.url);
   pins = await getPins();
   updatePinButton();
 }
 
 function isPinned(item) {
   return !!item && pins.some((p) => pinKey(p) === pinKey(item));
+}
+
+// True when `url` points at the same PR/issue currently open in the active tab.
+function isCurrentlyOpen(url) {
+  if (!currentItem) return false;
+  const item = parseGithubItem(url);
+  return !!item && pinKey(item) === pinKey(currentItem);
 }
 
 function updatePinButton() {
@@ -160,14 +179,13 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest(".menu")) setDropdown(null, false);
 });
 
-$("load-comments").addEventListener("click", async () => {
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  if (!tab) return;
-  // Fire-and-forget: the background script spins the toolbar icon and injects
-  // the loader, so it keeps running even after this popup closes.
-  api.runtime.sendMessage({ type: "loadAllComments", tabId: tab.id });
+// Open a PR/issue and, once it's loaded, scroll to my last comment. The
+// background script handles the navigate → wait → inject sequence, so it keeps
+// running after this popup closes.
+function openAndJump(url, newTab) {
+  api.runtime.sendMessage({ type: "openAndJump", url, newTab });
   window.close();
-});
+}
 
 async function loadDashboard() {
   const lists = $("lists");
@@ -316,6 +334,7 @@ function renderPinned() {
 function renderPinnedRow(p) {
   const a = document.createElement("a");
   a.className = "pr";
+  if (isCurrentlyOpen(p.url)) a.classList.add("current");
   a.href = p.url;
   a.rel = "noopener";
   a.addEventListener("click", (e) => {
@@ -330,6 +349,7 @@ function renderPinnedRow(p) {
   text.className = "pr-title-text";
   text.textContent = p.title;
   title.append(text);
+  title.append(jumpButton(p.url));
 
   const unpin = document.createElement("button");
   unpin.className = "unpin";
@@ -376,6 +396,10 @@ function renderNotifications() {
   const totalUnread = (notif?.items ?? []).filter((n) => n.unread).length;
   badge.hidden = totalUnread === 0;
   badge.textContent = totalUnread > 99 ? "99+" : String(totalUnread);
+
+  // Keep the toolbar dot in step with what we just fetched, without waiting for
+  // the background poll.
+  api.runtime.sendMessage({ type: "setDot", on: totalUnread > 0 }).catch(() => {});
 
   if (!notif) return;
 
@@ -507,9 +531,29 @@ const DECISION_LABEL = {
   REVIEW_REQUIRED: "review required",
 };
 
+// A small in-row button: open the item and scroll to my last comment in one
+// click. ⌘/Ctrl opens it in a new tab instead of the current one.
+function jumpButton(url) {
+  const btn = document.createElement("button");
+  btn.className = "jump";
+  btn.title = "Open & jump to my last comment";
+  btn.setAttribute("aria-label", "Open and jump to my last comment");
+  btn.innerHTML =
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+    '<path fill="currentColor" d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.75.75 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/>' +
+    "</svg>";
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openAndJump(url, e.metaKey || e.ctrlKey);
+  });
+  return btn;
+}
+
 function renderPr(pr) {
   const a = document.createElement("a");
   a.className = "pr";
+  if (isCurrentlyOpen(pr.url)) a.classList.add("current");
   a.href = pr.url;
   a.rel = "noopener";
   // Plain click → open in the current tab. ⌘/Ctrl (or middle-click) falls
@@ -533,6 +577,7 @@ function renderPr(pr) {
   text.textContent = pr.title;
   title.append(text);
   if (pr.requestedAt) title.append(ageBadge(pr.requestedAt));
+  title.append(jumpButton(pr.url));
 
   const meta = document.createElement("div");
   meta.className = "pr-meta";
