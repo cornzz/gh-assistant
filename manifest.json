@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "GitHub: Load All PR Comments",
+  "version": "1.0",
+  "description": "Click the toolbar button to repeatedly click the \"Load more\" button on a GitHub PR until all comments are loaded.",
+  "permissions": ["scripting", "activeTab"],
+  "host_permissions": ["https://github.com/*"],
+  "action": {
+    "default_title": "Load all PR comments",
+    "default_icon": {
+      "48": "icon-48.png",
+      "96": "icon-96.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "icons": {
+    "48": "icon-48.png",
+    "96": "icon-96.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "gh-load-more@stadtlandnetz.de",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}
