@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV4"; // shape changed (search-based mentions) — invalidate old cache
+const CACHE_KEY = "dashboardCacheV5"; // merged created+assigned into one category — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -173,6 +173,21 @@ export async function fetchPinStates(pins) {
   return out;
 }
 
+// Merge several search results into one category, deduplicating by URL (a PR can
+// match both author:@me and assignee:@me). issueCount is the deduped node count
+// — a true cross-search total isn't knowable, but the fetched set covers it.
+function mergeCategories(...cats) {
+  const nodes = [];
+  const seen = new Set();
+  for (const cat of cats)
+    for (const n of (cat?.nodes ?? []).filter(Boolean))
+      if (n.url && !seen.has(n.url)) {
+        seen.add(n.url);
+        nodes.push(n);
+      }
+  return { issueCount: nodes.length, nodes };
+}
+
 export async function fetchDashboard() {
   // Run the dashboard query, the recent-mentions search and the unread-mentions
   // lookup concurrently. Both mention calls are best-effort: a missing scope or
@@ -205,16 +220,17 @@ export async function fetchDashboard() {
       unreadCount: unreadMentionUrls.length,
       error: mentions.error ?? null,
     },
+    // "Created by me" and "Assigned to me" overlap heavily (and GitHub doesn't
+    // auto-assign PR authors, so neither subsumes the other) — merge them into a
+    // single deduplicated "mine" section.
     prs: [
-      { key: "reviewRequested", label: "Review requested", data: data.prReviewRequested },
-      { key: "assigned",        label: "Assigned to me",    data: data.prAssigned },
-      { key: "created",         label: "Created by me",     data: data.prCreated },
-      { key: "mentioned",       label: "Mentioned",         data: data.prMentioned },
+      { key: "reviewRequested", label: "Review requested",        data: data.prReviewRequested },
+      { key: "mine",            label: "Created or assigned to me", data: mergeCategories(data.prCreated, data.prAssigned) },
+      { key: "mentioned",       label: "Mentioned",               data: data.prMentioned },
     ],
     issues: [
-      { key: "assigned",  label: "Assigned to me", data: data.issueAssigned },
-      { key: "created",   label: "Created by me",  data: data.issueCreated },
-      { key: "mentioned", label: "Mentioned",      data: data.issueMentioned },
+      { key: "mine",      label: "Created or assigned to me", data: mergeCategories(data.issueCreated, data.issueAssigned) },
+      { key: "mentioned", label: "Mentioned",                 data: data.issueMentioned },
     ],
   };
 

@@ -8,7 +8,7 @@
 - ✅ **Background sync + change dot** — an `alarms`-driven background poll (`background.js`) re-fetches the whole dashboard on the user's chosen interval, which also warms the popup cache. It lights a blue dot on the toolbar icon when *something changed*: a new/updated PR or issue since you last looked (vs the `seen.js` baseline), or an unread mention. Popup pushes an instant update (`setDot` message) after any fetch or dot dismissal.
 - ✅ **Configurable refresh interval** — slider in the ⋯ menu (1m / 5m / 15m / 30m / 1h, `settings.js`, default 5m). The background re-arms its alarm via `storage.onChanged`. Replaces the old fixed 1-min "reload on open if stale": the popup now just paints the cache on open and only re-fetches when the interval has elapsed or on a manual refresh.
 - ✅ **PAT sign-in** — paste a token, stored in `chrome.storage.local`; single swap-in point for OAuth later (`auth.js`).
-- ✅ **PR dashboard** — one GraphQL query, four categories: Review requested / Assigned / Created / Mentioned. Rows show repo, #, author, draft badge, review decision.
+- ✅ **PR dashboard** — one GraphQL query, three categories: Review requested / Created or assigned to me / Mentioned. ("Created by me" and "Assigned to me" are fetched separately then merged + deduped, since GitHub doesn't auto-assign PR authors so neither subsumes the other.) Rows show repo, #, author, draft badge, review decision.
 - ✅ **Instant popup (cache)** — stale-while-revalidate: paint last result from `storage.local`, refresh in background.
 - ✅ **Open in current tab** — plain click opens in the active tab; ⌘/Ctrl/middle-click → new tab.
 - ✅ **Review-age badge** — "how long ago a review was requested", color shifts older → redder (fresh <1d, ok <3d, warn <7d, stale ≥7d).

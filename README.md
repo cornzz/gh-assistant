@@ -8,7 +8,7 @@ on any PR. No backend; it talks to the GitHub API with a personal access token.
 ## Features
 
 **Dashboard**
-- One GraphQL query builds a dashboard of PRs (review-requested / assigned / created / mentioned) and issues (assigned / created / mentioned).
+- One GraphQL query builds a dashboard of PRs (review-requested / created-or-assigned / mentioned) and issues (created-or-assigned / mentioned).
 - Top-bar tabs switch between Pull requests and Issues (the active tab is remembered).
 - Opens instantly from a local cache, then revalidates in the background (stale-while-revalidate).
 - Plain-click a row to open it in the current tab; ⌘/Ctrl/middle-click opens it in a new tab.
