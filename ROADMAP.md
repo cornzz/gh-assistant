@@ -5,14 +5,17 @@
 ## Done / in progress
 
 - ✅ **Open & jump to my last comment** — per-row button on every PR/issue (and pinned) row: opens the item (current tab, or ⌘/Ctrl → new tab), waits for load, loads all paginated comments, then scrolls to and highlights the viewer's last comment (conversation or review). Background does navigate → wait-for-complete → inject. Page `user-login` meta, falling back to the token's login.
-- ✅ **Notification dot** — background `alarms` poll (1 min) of `/notifications`; blue dot on the toolbar icon when unread threads exist. Popup pushes an instant update (`setDot` message) when it fetches.
+- ✅ **Background sync + change dot** — an `alarms`-driven background poll (`background.js`) re-fetches the whole dashboard on the user's chosen interval, which also warms the popup cache. It lights a blue dot on the toolbar icon when *something changed*: a new/updated PR or issue since you last looked (vs the `seen.js` baseline), or an unread mention. Popup pushes an instant update (`setDot` message) after any fetch or dot dismissal.
+- ✅ **Configurable refresh interval** — slider in the ⋯ menu (1m / 5m / 15m / 30m / 1h, `settings.js`, default 5m). The background re-arms its alarm via `storage.onChanged`. Replaces the old fixed 1-min "reload on open if stale": the popup now just paints the cache on open and only re-fetches when the interval has elapsed or on a manual refresh.
 - ✅ **PAT sign-in** — paste a token, stored in `chrome.storage.local`; single swap-in point for OAuth later (`auth.js`).
 - ✅ **PR dashboard** — one GraphQL query, four categories: Review requested / Assigned / Created / Mentioned. Rows show repo, #, author, draft badge, review decision.
 - ✅ **Instant popup (cache)** — stale-while-revalidate: paint last result from `storage.local`, refresh in background.
 - ✅ **Open in current tab** — plain click opens in the active tab; ⌘/Ctrl/middle-click → new tab.
 - ✅ **Review-age badge** — "how long ago a review was requested", color shifts older → redder (fresh <1d, ok <3d, warn <7d, stale ≥7d).
 - ✅ **Repo filter** — client-side `<select>` populated from repos in results, persisted across opens. Upgrade path: server-side `repo:` search qualifier.
-- ✅ **Notification inbox** — unread threads via REST `/notifications`, normalized to web URLs, reason badge + unread dot, shares the repo filter. Lives in a bell dropdown in the top bar with an unread-count badge. Best-effort: missing `notifications` scope degrades to an inline hint, doesn't blank the dashboard.
+- ✅ **Mentions panel** — the bell dropdown lists your most recent @-mentions (REST `/notifications?all=true&participating=true`, `reason: mention`/`team_mention`), newest first, **4 at a time with "Load more"** (pages through the API, mention-sparse pages included). Each row has an unread dot; the bell button shows a blue dot whenever any mention is unread. Best-effort: missing `notifications` scope degrades to an inline hint, doesn't blank the dashboard. (Was a generic unread-thread inbox; refocused to mentions.)
+- ✅ **Quick-filter / search** — ⌘/Ctrl+F in the popup reveals a search bar that filters PR/issue (and pinned) rows by title, repo, #number and author; Esc closes it. The bar is hidden otherwise. (Candidate C.)
+- ✅ **Dismiss an unread change** — the "updated since last looked" blue dot is now a button: click it to mark the item seen (and clear the dot) without opening it. Clears from the toolbar icon dot too.
 - ✅ **PRs / Issues tabs** — top-bar tabs switch the dashboard between PRs (4 categories) and Issues (assigned/created/mentioned; review-requested is PR-only). Active tab persisted.
 - ✅ **Pin PRs & issues** — top-bar pin button toggles the PR/issue open in the active browser tab; "📌 Pinned" section per tab with inline unpin. Stored in `storage.sync` ({type,owner,repo,number,title,url,pinnedAt}), live via `storage.onChanged`. Upgrade path: hydrate live state via batched `nodes(ids:)`.
 
@@ -34,14 +37,14 @@
 | Q | ✅ **Action/CI status + deployment link on PR rows** (building / failed / succeeded; click through to the deployment) | M | high | GraphQL `commits(last:1){ commit{ statusCheckRollup{state} deployments(last:1){nodes{environment latestStatus{environmentUrl}}} } }`, normalized to `pr.checks`/`pr.deployment` in `fetchDashboard`. Clickable CI icon (green check / red cross / amber dot → PR `/checks` page) + external-link deployment icon button in the row. Deployment falls back to a deploy/preview status-check context's target URL (Vercel/Netlify/etc. don't use the Deployments API). PR-only |
 | B | ✅ **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
 | R | ✅ **"Open code changes" button on PR rows** — per-row icon button opening the PR's "Files changed" diff (`${pr.url}/files`); current tab, ⌘/Ctrl → new tab, like the jump button. PR-only. Small GitHub "changes" icon (Octicons `diff` / `file-diff`) | S | med | client-side only; sits next to the jump button in `renderPr` |
-| C | **Quick-filter box** over the dashboard | S | med | client-side only |
+| C | ✅ **Quick-filter box** over the dashboard — ⌘/Ctrl+F reveals a search bar that filters rows by title/repo/#/author; Esc closes; hidden otherwise | S | med | client-side only |
 | D | ✅ **CI / checks status badges** on rows — delivered as part of Q (clickable `statusCheckRollup` icon per PR row) | S–M | high | extra GraphQL fields (`statusCheckRollup`, `mergeable`) |
 | E | ✅ **"What changed since I last looked"** badges — blue dot on PR/issue (and pinned) rows whose `updatedAt` is newer than the last time you opened them. Per-item `{url: updatedAt}` baseline in `storage.local` (`seen.js`), seeded on first run so the dashboard isn't all-new; cleared per item when you open it (row click or jump) | M | high | `{prId: lastSeen}` in `storage.local` |
 | F | **One-click review actions** (approve / request changes) | M | high | GraphQL `addPullRequestReview`, `repo` scope |
 | G | **Stale-PR / aging detector** | S | med | client-side from `updatedAt` |
 | H | **Draft comment / review templates** | S–M | med | `storage.sync` (small text), inject into textarea |
-| I | **Toolbar badge count** (review-requested / unread) | S | med | `chrome.action.setBadgeText` + **`alarms`** |
-| J | **Keyboard nav / command palette** | M | high | popup JS, optional `chrome.commands` |
+| I | ✅ **Toolbar dot** (delivered as the change dot under "Background sync") — blue dot when a PR/issue changed since last looked or a mention is unread. A numeric count is the open upgrade path | S | med | `chrome.action.setBadgeText` + **`alarms`** |
+| J | **Keyboard nav / command palette** — partial: ⌘/Ctrl+F search shipped (C); full row navigation still open | M | high | popup JS, optional `chrome.commands` |
 | K | **Cross-repo search** (GraphQL `search`) | M | med | `repo` scope; debounce |
 | L | **Jump through my unresolved threads** on a PR | M | med | `chrome.scripting` + `reviewThreads` |
 | M | **Auto-load-all-comments on PR open** (toggle) | S | low | content script + `storage` bool |

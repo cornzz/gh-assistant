@@ -3,6 +3,8 @@ import {
   fetchDashboard,
   fetchPinStates,
   fetchItemMeta,
+  fetchMentionsPage,
+  dashboardItems,
   readDashboardCache,
   clearDashboardCache,
   setPullRequestDraft,
@@ -11,6 +13,7 @@ import {
 } from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
 import { getSeenState, saveSeenState, isUpdated, emptySeen } from "./seen.js";
+import { getRefreshMin, setRefreshMin, REFRESH_OPTIONS } from "./settings.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -23,6 +26,13 @@ let pinStates = {};     // url -> { state, isDraft } live state for pinned items
 const PIN_STATES_KEY = "pinStatesV1"; // cache so pin icons don't flash "open"
 let currentItem = null; // {type, owner, repo, number} of the active browser tab, or null
 let seenState = emptySeen(); // { initialized, seen: {url: updatedAt} } for "updated since last looked"
+let searchQuery = "";   // lower-cased quick-filter text (cmd+f), "" = no filter
+
+// Mentions shown in the bell panel. `items` accumulates across "load more"
+// pages; `shown` is how many of them are currently visible.
+const MENTION_PAGE = 4;
+let mentions = { items: [], page: 1, hasMore: false, error: null };
+let mentionsShown = MENTION_PAGE;
 
 function show(view) {
   $("signin").hidden = view !== "signin";
@@ -40,6 +50,7 @@ async function render() {
     // Pin-button setup must never block the dashboard — run it independently so
     // a storage.sync hiccup can't leave the lists empty.
     initPinButton().catch((e) => console.error("pin button init failed:", e));
+    initRefreshSlider().catch((e) => console.error("refresh slider init failed:", e));
     await loadDashboard();
   } else {
     show("signin");
@@ -74,6 +85,62 @@ $("repo-filter").addEventListener("change", async (e) => {
   repoFilter = e.target.value;
   await api.storage.local.set({ repoFilter });
   applyFilter();
+});
+
+// ---- background-refresh interval slider ----
+// Slider index → REFRESH_OPTIONS minutes; label mirrors the same stops.
+const REFRESH_LABELS = ["1 min", "5 min", "15 min", "30 min", "1 hour"];
+
+async function initRefreshSlider() {
+  const idx = Math.max(0, REFRESH_OPTIONS.indexOf(await getRefreshMin()));
+  $("refresh-interval").value = String(idx);
+  $("refresh-interval-val").textContent = REFRESH_LABELS[idx];
+}
+
+$("refresh-interval").addEventListener("input", (e) => {
+  $("refresh-interval-val").textContent = REFRESH_LABELS[Number(e.target.value)];
+});
+$("refresh-interval").addEventListener("change", async (e) => {
+  // Persisting re-arms the background alarm via storage.onChanged in background.js.
+  await setRefreshMin(REFRESH_OPTIONS[Number(e.target.value)]);
+});
+
+// ---- quick-filter / search (cmd+f) ----
+function openSearch() {
+  $("search-bar").hidden = false;
+  const input = $("search-input");
+  input.focus();
+  input.select();
+}
+
+function closeSearch() {
+  $("search-bar").hidden = true;
+  if (searchQuery) {
+    searchQuery = "";
+    $("search-input").value = "";
+    applyFilter();
+  }
+}
+
+$("search-input").addEventListener("input", (e) => {
+  searchQuery = e.target.value.trim().toLowerCase();
+  applyFilter();
+});
+$("search-input").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSearch();
+  }
+});
+
+// cmd/ctrl+f opens the filter bar — only in the dashboard view, and we swallow
+// the browser's own find so it doesn't fight us.
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
+    if ($("dashboard").hidden) return;
+    e.preventDefault();
+    openSearch();
+  }
 });
 
 // ---- tabs (PRs / Issues) ----
@@ -290,14 +357,16 @@ function openAndJump(url, newTab) {
   window.close();
 }
 
-// Skip the on-open background refresh when the cache is younger than this.
-// A manual refresh (force:true) always re-fetches.
-const FRESH_MS = 60_000;
-
 async function loadDashboard({ force = false } = {}) {
   const lists = $("lists");
   const err = $("dash-error");
   err.hidden = true;
+
+  // The background sync keeps the cache fresh on the configured interval, so the
+  // popup normally just paints the cache on open. We only re-fetch on open when
+  // that interval has already elapsed (a safety net for a missed background
+  // run) or on a manual refresh — never on a fixed 1-minute timer.
+  const intervalMs = (await getRefreshMin()) * 60_000;
 
   // Restore the saved repo filter so it applies to both cached and fresh data.
   ({ repoFilter = "" } = await api.storage.local.get("repoFilter"));
@@ -323,9 +392,9 @@ async function loadDashboard({ force = false } = {}) {
   }
   if (cached) {
     renderDashboard(cached);
-    // Cache is fresh and this isn't a manual refresh — show it and skip the
-    // network round trip entirely (no auto-update on open within the window).
-    if (!force && Date.now() - cached.ts < FRESH_MS) return;
+    // The interval hasn't elapsed and this isn't a manual refresh — show the
+    // cache and skip the network round trip; the background sync owns refreshes.
+    if (!force && Date.now() - cached.ts < intervalMs) return;
     setUpdating(true);
   } else {
     lists.innerHTML = `<p class="muted">Loading…</p>`;
@@ -379,29 +448,28 @@ async function openInCurrentTab(url) {
 function renderDashboard(data) {
   dashboard = data;
   ensureSeeded(data);
+  // Seed the bell panel from the freshly painted data (page 1 of mentions).
+  mentions = {
+    items: data.notifications?.mentions ?? [],
+    page: 1,
+    hasMore: data.notifications?.hasMore ?? false,
+    error: data.notifications?.error ?? null,
+  };
+  mentionsShown = MENTION_PAGE;
   $("who").textContent = `@${data.login}`;
   populateRepoOptions(data);
   applyFilter();
 }
 
-// Every PR/issue node currently in the dashboard.
-function allItems(data) {
-  const out = [];
-  for (const cats of [data?.prs, data?.issues])
-    for (const cat of cats ?? [])
-      for (const n of (cat.data?.nodes ?? []).filter(Boolean)) out.push(n);
-  return out;
-}
-
 function nodeByUrl(url) {
-  return allItems(dashboard).find((n) => n.url === url) ?? null;
+  return dashboardItems(dashboard).find((n) => n.url === url) ?? null;
 }
 
 // On first ever run, record the current state as the baseline so the whole
 // dashboard isn't flagged as "new". No-op once a baseline exists.
 function ensureSeeded(data) {
   if (seenState.initialized) return;
-  for (const item of allItems(data))
+  for (const item of dashboardItems(data))
     if (item.url && item.updatedAt) seenState.seen[item.url] = item.updatedAt;
   seenState.initialized = true;
   saveSeenState(seenState).catch(() => {}); // persist for the next open
@@ -417,12 +485,39 @@ function markSeenByUrl(url) {
 }
 
 // Small leading dot marking an item updated since the user last opened it.
-function updatedDot() {
-  const dot = document.createElement("span");
+// Clicking the dot acknowledges the change (marks it seen) without opening the
+// item, so a glance is enough to clear it.
+function updatedDot(url) {
+  const dot = document.createElement("button");
   dot.className = "updated-dot";
-  dot.title = "Updated since you last opened it";
-  dot.setAttribute("aria-label", "Updated since you last opened it");
+  dot.title = "Updated since you last opened it — click to dismiss";
+  dot.setAttribute("aria-label", "Dismiss update");
+  dot.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    markSeenByUrl(url);
+    applyFilter(); // re-render so the dot disappears and the icon dot updates
+  });
   return dot;
+}
+
+// Recompute and mirror the toolbar icon's blue dot: on when any PR/issue
+// changed since last looked, or there's an unread mention. Keeps the icon in
+// step with in-popup actions (dismiss, open) without waiting for a sync.
+function updateToolbarDot() {
+  const items = dashboardItems(dashboard);
+  const changed = seenState.initialized && items.some((it) => isUpdated(seenState, it));
+  const mentionUnread = (dashboard?.notifications?.unreadCount ?? 0) > 0;
+  api.runtime.sendMessage({ type: "setDot", on: changed || mentionUnread }).catch(() => {});
+}
+
+// Quick-filter (cmd+f) match against a PR/issue node or a pin. Matches title,
+// repo, #number and author so any of them can be typed.
+function matchesSearch(o) {
+  if (!searchQuery) return true;
+  const repo = o.repository?.nameWithOwner ?? (o.owner ? `${o.owner}/${o.repo}` : "");
+  const hay = `${o.title ?? ""} ${repo} #${o.number ?? ""} ${o.author?.login ?? ""}`.toLowerCase();
+  return hay.includes(searchQuery);
 }
 
 // Repo options are derived from the repos actually present in the results, so
@@ -432,7 +527,8 @@ function populateRepoOptions(data) {
   for (const cat of [...(data.prs ?? []), ...(data.issues ?? [])])
     for (const item of (cat.data?.nodes ?? []).filter(Boolean))
       if (item.repository) repos.add(item.repository.nameWithOwner);
-  for (const n of data.notifications?.items ?? []) if (n.repo) repos.add(n.repo);
+  // Mentions live in the bell panel and aren't repo-filtered, so they don't
+  // contribute repos here (an option that only hid categories would confuse).
   for (const p of pins) repos.add(`${p.owner}/${p.repo}`);
 
   // Drop a stale selection if that repo is no longer present.
@@ -455,7 +551,7 @@ function populateRepoOptions(data) {
 
 function applyFilter() {
   if (!dashboard) return;
-  renderNotifications();
+  renderMentions();
   const lists = $("lists");
   lists.innerHTML = "";
 
@@ -464,17 +560,19 @@ function applyFilter() {
 
   const type = activeTab === "prs" ? "pr" : "issue";
   const categories = (activeTab === "prs" ? dashboard.prs : dashboard.issues) ?? [];
+  const filtering = !!repoFilter || !!searchQuery;
   for (const cat of categories) {
-    if (!repoFilter) {
-      lists.appendChild(renderCategory(cat, type));
-      continue;
-    }
-    const nodes = (cat.data?.nodes ?? []).filter(
-      (item) => item && item.repository?.nameWithOwner === repoFilter
-    );
-    // Override issueCount so the heading reflects the filtered count.
-    lists.appendChild(renderCategory({ ...cat, data: { issueCount: nodes.length, nodes } }, type));
+    let nodes = (cat.data?.nodes ?? []).filter(Boolean);
+    if (repoFilter) nodes = nodes.filter((item) => item.repository?.nameWithOwner === repoFilter);
+    if (searchQuery) nodes = nodes.filter(matchesSearch);
+    // While searching, drop categories with no match to cut the noise.
+    if (searchQuery && nodes.length === 0) continue;
+    // Override issueCount to the filtered count, but keep the true (possibly
+    // capped) total when nothing is filtered.
+    const data = filtering ? { issueCount: nodes.length, nodes } : cat.data;
+    lists.appendChild(renderCategory({ ...cat, data }, type));
   }
+  updateToolbarDot();
 }
 
 // "Pinned" section for the active tab — pinned PRs on the PRs tab, pinned
@@ -483,7 +581,11 @@ function renderPinned() {
   const type = activeTab === "prs" ? "pr" : "issue";
   let items = pins.filter((p) => p.type === type);
   if (repoFilter) items = items.filter((p) => `${p.owner}/${p.repo}` === repoFilter);
+  if (searchQuery) items = items.filter(matchesSearch);
   items = items.slice().sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
+
+  // While searching, an empty Pinned section is just noise — omit it.
+  if (searchQuery && items.length === 0) return document.createDocumentFragment();
 
   const section = document.createElement("section");
   section.className = "category";
@@ -534,7 +636,7 @@ function renderPinnedRow(p) {
   // Live dashboard node (if this pin also appears there) carries state + CI +
   // deployment + updatedAt; the pin itself stores none, so fall back to it.
   const live = liveNodeFor(p);
-  if (live && isUpdated(seenState, live)) title.append(updatedDot());
+  if (live && isUpdated(seenState, live)) title.append(updatedDot(p.url));
   // pinStates carries the authoritative open/merged/closed state (the dashboard
   // is open-only, so `live` and `p` can only ever look "open").
   title.append(stateBadge(pinStates[p.url] ?? live ?? p, p.type));
@@ -570,87 +672,78 @@ function renderPinnedRow(p) {
   return a;
 }
 
-// Reason → short, friendly label for the badge on each notification row.
-const REASON_LABEL = {
-  review_requested: "review",
-  assign: "assigned",
-  mention: "mention",
-  team_mention: "team",
-  author: "author",
-  comment: "comment",
-  state_change: "state",
-  subscribed: "watching",
-  ci_activity: "CI",
-  manual: "manual",
-};
+// ---- mentions panel (the bell dropdown) ----
+// Shows the most recent @-mentions, newest first, 4 at a time with "load more".
+// The bell button carries a dot whenever any mention is unread.
 
-function renderNotifications() {
+function renderMentions() {
   const wrap = $("notifications");
   wrap.innerHTML = "";
-  const notif = dashboard.notifications;
 
-  // Bell badge reflects TOTAL unread across all repos (a true inbox count),
-  // independent of the repo filter applied to the panel contents below.
-  const badge = $("notif-count");
-  const totalUnread = (notif?.items ?? []).filter((n) => n.unread).length;
-  badge.hidden = totalUnread === 0;
-  badge.textContent = totalUnread > 99 ? "99+" : String(totalUnread);
-
-  // Keep the toolbar dot in step with what we just fetched, without waiting for
-  // the background poll.
-  api.runtime.sendMessage({ type: "setDot", on: totalUnread > 0 }).catch(() => {});
-
-  if (!notif) return;
-
-  const items = (notif.items ?? []).filter(
-    (n) => !repoFilter || n.repo === repoFilter
-  );
+  // Bell dot: on whenever there's an unread mention (inbox signal, repo-agnostic).
+  const dot = $("notif-count");
+  const anyUnread = mentions.items.some((m) => m.unread);
+  dot.hidden = !anyUnread;
+  dot.title = anyUnread ? "Unread mentions" : "";
 
   const section = document.createElement("section");
   section.className = "category";
   const heading = document.createElement("h2");
-  heading.append("Notifications");
+  heading.append("Mentions");
   const count = document.createElement("span");
   count.className = "count";
-  count.textContent = items.length;
+  count.textContent = mentions.items.length + (mentions.hasMore ? "+" : "");
   heading.append(" ", count);
   section.append(heading);
 
-  if (notif.error) {
+  if (mentions.error) {
     const e = document.createElement("p");
     e.className = "muted";
-    e.textContent = `Couldn't load (${notif.error}). Add the "notifications" scope to your token.`;
+    e.textContent = `Couldn't load (${mentions.error}). Add the "notifications" scope to your token.`;
     section.append(e);
     wrap.append(section);
     return;
   }
-  if (items.length === 0) {
+  if (mentions.items.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = "Nothing unread.";
+    empty.textContent = "No mentions.";
     section.append(empty);
     wrap.append(section);
     return;
   }
 
-  for (const n of items) section.append(renderNotification(n));
+  for (const m of mentions.items.slice(0, mentionsShown)) section.append(renderMentionRow(m));
+
+  // "Load more" while there are hidden mentions already fetched, or more pages.
+  if (mentionsShown < mentions.items.length || mentions.hasMore) {
+    const more = document.createElement("button");
+    more.className = "load-more";
+    more.textContent = "Load more";
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadMoreMentions(more);
+    });
+    section.append(more);
+  }
+
   wrap.append(section);
 }
 
-function renderNotification(n) {
+function renderMentionRow(m) {
   const a = document.createElement("a");
   a.className = "pr notif";
-  a.href = n.url;
+  a.href = m.url;
   a.rel = "noopener";
   a.addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey || e.button !== 0) return;
     e.preventDefault();
-    openInCurrentTab(n.url);
+    openInCurrentTab(m.url);
   });
 
   const title = document.createElement("div");
   title.className = "pr-title";
-  if (n.unread) {
+  if (m.unread) {
     const dot = document.createElement("span");
     dot.className = "notif-dot";
     dot.title = "Unread";
@@ -658,22 +751,48 @@ function renderNotification(n) {
   }
   const text = document.createElement("span");
   text.className = "pr-title-text";
-  text.textContent = n.title;
+  text.textContent = m.title;
   title.append(text);
-  if (n.reason) {
-    const reason = document.createElement("span");
-    reason.className = "badge";
-    reason.textContent = REASON_LABEL[n.reason] ?? n.reason.replace(/_/g, " ");
-    title.append(reason);
-  }
 
   const meta = document.createElement("div");
   meta.className = "pr-meta";
-  const age = n.updatedAt ? ` · ${humanizeAge(Date.now() - new Date(n.updatedAt).getTime())}` : "";
-  meta.textContent = `${n.repo}${age}`;
+  const age = m.updatedAt ? ` · ${humanizeAge(Date.now() - new Date(m.updatedAt).getTime())}` : "";
+  meta.textContent = `${m.repo}${age}`;
 
   a.append(title, meta);
   return a;
+}
+
+// Reveal another batch of mentions. First show any already-fetched-but-hidden
+// ones; otherwise page through the API (mentions can be sparse across pages)
+// until we gather a batch or run out, capped so one click can't spin forever.
+async function loadMoreMentions(btn) {
+  if (mentionsShown < mentions.items.length) {
+    mentionsShown += MENTION_PAGE;
+    renderMentions();
+    return;
+  }
+  if (!mentions.hasMore) return;
+
+  btn.disabled = true;
+  btn.textContent = "Loading…";
+  const startCount = mentions.items.length;
+  try {
+    let pagesFetched = 0;
+    while (mentions.hasMore && mentions.items.length - startCount < MENTION_PAGE && pagesFetched < 5) {
+      const next = await fetchMentionsPage(mentions.page + 1);
+      mentions.page += 1;
+      mentions.hasMore = next.hasMore;
+      pagesFetched += 1;
+      const have = new Set(mentions.items.map((m) => m.id));
+      mentions.items.push(...next.mentions.filter((m) => !have.has(m.id)));
+    }
+    mentionsShown = Math.max(MENTION_PAGE, Math.min(mentions.items.length, mentionsShown + MENTION_PAGE));
+  } catch {
+    // leave the list as-is; renderMentions restores the button below
+  } finally {
+    renderMentions();
+  }
 }
 
 function renderCategory(cat, type = "pr") {
@@ -909,7 +1028,7 @@ function renderPr(pr, type = "pr") {
 
   const title = document.createElement("div");
   title.className = "pr-title";
-  if (isUpdated(seenState, pr)) title.append(updatedDot());
+  if (isUpdated(seenState, pr)) title.append(updatedDot(pr.url));
   title.append(stateBadge(pr, type));
   const text = document.createElement("span");
   text.className = "pr-title-text";

@@ -1,4 +1,9 @@
 // `chrome` works in both Chrome and Firefox; `browser` only exists in Firefox.
+import { fetchDashboard, clearDashboardCache, dashboardItems, readDashboardCache } from "./github.js";
+import { getSeenState, isUpdated } from "./seen.js";
+import { getToken } from "./auth.js";
+import { getRefreshMin, REFRESH_KEY } from "./settings.js";
+
 const api = globalThis.browser ?? globalThis.chrome;
 
 const DEFAULT_ICON = { 48: "icon-48.png", 96: "icon-96.png" };
@@ -12,7 +17,9 @@ api.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "openAndJump" && msg.url) {
     openAndJump(msg.url, !!msg.newTab);
   } else if (msg?.type === "setDot") {
-    setNotificationDot(!!msg.on);
+    // The popup just recomputed the unread state (e.g. you dismissed a dot) —
+    // mirror it on the icon instantly instead of waiting for the next sync.
+    setBadgeDot(!!msg.on);
   }
 });
 
@@ -84,8 +91,8 @@ async function spinAndJump(tabId) {
 
   // Page may use a different account than the API token; pass the token's login
   // as a fallback in case the page has no user-login meta.
-  const { dashboardCacheV2 } = await api.storage.local.get("dashboardCacheV2");
-  const fallbackLogin = dashboardCacheV2?.login ?? null;
+  const cache = await readDashboardCache();
+  const fallbackLogin = cache?.login ?? null;
 
   try {
     await api.scripting.executeScript({
@@ -142,46 +149,64 @@ function loadAndScrollToMine(fallbackLogin) {
   })();
 }
 
-// ---- notification dot (toolbar badge) ----
-// Polls GitHub for unread notifications and shows a blue dot on the icon when
-// there are any. MV3 service workers die when idle, so an alarm drives the poll.
-const NOTIF_ALARM = "pollNotifications";
-const POLL_MINUTES = 1;
+// ---- background sync + toolbar dot ----
+// On a configurable interval we re-fetch the whole dashboard (which also warms
+// the popup's cache so it opens instantly) and light a blue dot on the icon
+// when something changed: a new/updated PR or issue since you last looked, or
+// an unread mention. MV3 service workers die when idle, so an alarm — not
+// setInterval — drives the poll.
+const SYNC_ALARM = "syncDashboard";
 
-async function setNotificationDot(on) {
+async function setBadgeDot(on) {
   await api.action.setBadgeBackgroundColor({ color: "#2f81f7" });
   await api.action.setBadgeText({ text: on ? "●" : "" });
 }
 
-async function pollNotificationDot() {
-  const { ghToken } = await api.storage.local.get("ghToken");
-  if (!ghToken) {
-    await setNotificationDot(false);
+async function syncDashboard() {
+  if (!(await getToken())) {
+    await setBadgeDot(false);
     return;
   }
   try {
-    // Default /notifications returns only unread threads; one is enough to know.
-    const res = await fetch("https://api.github.com/notifications?per_page=1", {
-      headers: {
-        Authorization: `Bearer ${ghToken}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-    });
-    if (!res.ok) return; // transient/auth error — keep the previous state
-    const list = await res.json();
-    await setNotificationDot(Array.isArray(list) && list.length > 0);
-  } catch {
-    // offline — leave the dot as-is
+    const data = await fetchDashboard(); // also writes the popup cache
+    const seen = await getSeenState();
+    // Only flag dashboard changes once a baseline exists (set on first popup
+    // open) — otherwise the whole dashboard would read as "new".
+    const changed =
+      seen.initialized && dashboardItems(data).some((it) => isUpdated(seen, it));
+    const unreadMention = (data.notifications?.unreadCount ?? 0) > 0;
+    await setBadgeDot(changed || unreadMention);
+  } catch (e) {
+    if (e.message === "BAD_TOKEN") {
+      await clearDashboardCache();
+      await setBadgeDot(false);
+    }
+    // transient/offline error — leave the dot as-is
   }
 }
 
-api.alarms.create(NOTIF_ALARM, { periodInMinutes: POLL_MINUTES });
+// Create the sync alarm at the user's chosen period. Alarms persist across
+// service-worker restarts, so we only (re)create it when it's missing or the
+// period changed — re-creating on every wake-up would keep resetting its timer.
+async function ensureAlarm() {
+  const existing = await api.alarms.get(SYNC_ALARM);
+  const min = await getRefreshMin();
+  if (!existing || existing.periodInMinutes !== min) {
+    await api.alarms.create(SYNC_ALARM, { periodInMinutes: min });
+  }
+}
+
 api.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === NOTIF_ALARM) pollNotificationDot();
+  if (alarm.name === SYNC_ALARM) syncDashboard();
 });
 
-// Poll immediately on startup/install so the dot isn't stale until the first alarm.
-api.runtime.onStartup?.addListener(pollNotificationDot);
-api.runtime.onInstalled?.addListener(pollNotificationDot);
-pollNotificationDot();
+// Re-arm the alarm when the refresh interval setting changes.
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[REFRESH_KEY]) ensureAlarm();
+});
+
+// Sync immediately on startup/install so the dot/cache aren't stale until the
+// first alarm; otherwise the persisted alarm handles the periodic refresh.
+api.runtime.onStartup?.addListener(() => { ensureAlarm(); syncDashboard(); });
+api.runtime.onInstalled?.addListener(() => { ensureAlarm(); syncDashboard(); });
+ensureAlarm();

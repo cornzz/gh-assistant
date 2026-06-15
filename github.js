@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV2"; // shape changed (prs/issues split) — invalidate old cache
+const CACHE_KEY = "dashboardCacheV3"; // shape changed (mentions notifications) — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -174,14 +174,14 @@ export async function fetchPinStates(pins) {
 }
 
 export async function fetchDashboard() {
-  // Run the PR query and the notifications fetch concurrently. Notifications
-  // are best-effort: a missing `notifications` token scope shouldn't blank the
+  // Run the PR query and the mentions fetch concurrently. Mentions are
+  // best-effort: a missing `notifications` token scope shouldn't blank the
   // whole dashboard, so we degrade to an empty inbox instead of throwing.
-  const [data, notifications] = await Promise.all([
+  const [data, mentions] = await Promise.all([
     gh(DASHBOARD_QUERY),
-    fetchNotifications().catch((e) => {
+    fetchMentionsPage(1).catch((e) => {
       if (e.message === "BAD_TOKEN") throw e;
-      return { items: [], error: e.message };
+      return { mentions: [], hasMore: false, error: e.message };
     }),
   ]);
   const viewer = data.viewer.login;
@@ -194,7 +194,13 @@ export async function fetchDashboard() {
 
   const result = {
     login: viewer,
-    notifications,
+    // The bell panel shows recent @-mentions; unreadCount drives the bell dot.
+    notifications: {
+      mentions: mentions.mentions,
+      hasMore: mentions.hasMore,
+      unreadCount: mentions.mentions.filter((m) => m.unread).length,
+      error: mentions.error ?? null,
+    },
     prs: [
       { key: "reviewRequested", label: "Review requested", data: data.prReviewRequested },
       { key: "assigned",        label: "Assigned to me",    data: data.prAssigned },
@@ -253,11 +259,14 @@ function findDeployment(pr, rollup) {
   return null;
 }
 
-// Unread notification threads, normalized for the popup. `repo` is the
-// nameWithOwner so the dashboard's repo filter applies uniformly.
-export async function fetchNotifications() {
-  const threads = await ghRest("/notifications?per_page=50");
-  const items = (threads ?? []).map((t) => ({
+// Notification threads that are @-mentions (direct or via a team). The bell
+// panel lists these; everything else (CI, subscribed activity, …) is noise.
+const MENTION_REASONS = new Set(["mention", "team_mention"]);
+
+// Normalize a raw REST notification thread for the popup. `repo` is the
+// nameWithOwner so it lines up with the dashboard's repo naming.
+function normalizeThread(t) {
+  return {
     id: t.id,
     title: t.subject?.title ?? "(untitled)",
     repo: t.repository?.full_name ?? "",
@@ -266,8 +275,32 @@ export async function fetchNotifications() {
     unread: t.unread !== false,
     updatedAt: t.updated_at ?? null,
     url: notificationHtmlUrl(t),
-  }));
-  return { items };
+  };
+}
+
+// One page of recent mentions (read + unread), newest first. `all=true` keeps
+// already-read mentions so the panel can show history and "load more"; we only
+// look at threads you participate in to keep the page mention-dense. `hasMore`
+// is true when the page came back full, so older mentions may remain.
+export async function fetchMentionsPage(page = 1, perPage = 50) {
+  const threads = await ghRest(
+    `/notifications?all=true&participating=true&per_page=${perPage}&page=${page}`
+  );
+  const list = threads ?? [];
+  return {
+    mentions: list.filter((t) => MENTION_REASONS.has(t.reason)).map(normalizeThread),
+    hasMore: list.length === perPage,
+  };
+}
+
+// Flatten every PR/issue node in a dashboard payload into one list. Shared by
+// the popup (seen badges) and the background sync (change detection).
+export function dashboardItems(data) {
+  const out = [];
+  for (const cats of [data?.prs, data?.issues])
+    for (const cat of cats ?? [])
+      for (const n of (cat.data?.nodes ?? []).filter(Boolean)) out.push(n);
+  return out;
 }
 
 // The REST subject.url is an API URL; turn it into a github.com web URL. Falls
