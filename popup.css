@@ -88,6 +88,18 @@ header {
 #who { font-weight: 600; }
 .actions { display: flex; gap: 4px; }
 
+.filter-row { margin: 8px 0 4px; }
+#repo-filter {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 12px;
+}
+#repo-filter:hover { border-color: var(--accent); }
+
 .pr {
   display: block;
   padding: 6px 8px;
@@ -97,8 +109,35 @@ header {
   background: var(--card);
 }
 .pr:hover { border-color: var(--accent); text-decoration: none; }
-.pr-title { color: var(--fg); font-weight: 500; }
+.pr-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-weight: 500;
+}
+.pr-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pr-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+/* Review-age badge — color shifts older → redder. */
+.age {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.age.fresh { background: rgba(31, 136, 61, 0.15);  color: #2da44e; }
+.age.ok    { background: rgba(191, 135, 0, 0.18);  color: #bf8700; }
+.age.warn  { background: rgba(219, 109, 40, 0.20); color: #e16f24; }
+.age.stale { background: rgba(207, 34, 46, 0.20);  color: #e5534b; }
 
 .badge {
   font-size: 10px;

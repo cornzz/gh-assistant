@@ -4,6 +4,9 @@ import { fetchDashboard, readDashboardCache, clearDashboardCache } from "./githu
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 
+let dashboard = null; // last rendered { login, categories }
+let repoFilter = "";  // "" = all repositories
+
 function show(view) {
   $("signin").hidden = view !== "signin";
   $("dashboard").hidden = view !== "dashboard";
@@ -33,12 +36,20 @@ $("token-input").addEventListener("keydown", (e) => {
 
 // ---- dashboard ----
 $("signout").addEventListener("click", async () => {
+  repoFilter = "";
   await clearToken();
   await clearDashboardCache();
+  await api.storage.local.remove("repoFilter");
   await render();
 });
 
 $("refresh").addEventListener("click", loadDashboard);
+
+$("repo-filter").addEventListener("change", async (e) => {
+  repoFilter = e.target.value;
+  await api.storage.local.set({ repoFilter });
+  applyFilter();
+});
 
 $("load-comments").addEventListener("click", async () => {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
@@ -53,6 +64,9 @@ async function loadDashboard() {
   const lists = $("lists");
   const err = $("dash-error");
   err.hidden = true;
+
+  // Restore the saved repo filter so it applies to both cached and fresh data.
+  ({ repoFilter = "" } = await api.storage.local.get("repoFilter"));
 
   // 1. Paint cached data instantly so the popup never shows a blank "Loading…".
   const cached = await readDashboardCache();
@@ -94,11 +108,54 @@ async function openInCurrentTab(url) {
   window.close();
 }
 
-function renderDashboard({ login, categories }) {
-  $("who").textContent = `@${login}`;
+function renderDashboard(data) {
+  dashboard = data;
+  $("who").textContent = `@${data.login}`;
+  populateRepoOptions(data);
+  applyFilter();
+}
+
+// Repo options are derived from the repos actually present in the results, so
+// the dropdown only ever offers repos you have something in.
+function populateRepoOptions(data) {
+  const repos = new Set();
+  for (const cat of data.categories)
+    for (const pr of (cat.data.nodes ?? []).filter(Boolean))
+      repos.add(pr.repository.nameWithOwner);
+
+  // Drop a stale selection if that repo is no longer present.
+  if (repoFilter && !repos.has(repoFilter)) repoFilter = "";
+
+  const select = $("repo-filter");
+  select.innerHTML = "";
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = `All repositories (${repos.size})`;
+  select.append(all);
+  for (const r of [...repos].sort()) {
+    const opt = document.createElement("option");
+    opt.value = r;
+    opt.textContent = r;
+    select.append(opt);
+  }
+  select.value = repoFilter;
+}
+
+function applyFilter() {
+  if (!dashboard) return;
   const lists = $("lists");
   lists.innerHTML = "";
-  for (const cat of categories) lists.appendChild(renderCategory(cat));
+  for (const cat of dashboard.categories) {
+    if (!repoFilter) {
+      lists.appendChild(renderCategory(cat));
+      continue;
+    }
+    const nodes = (cat.data.nodes ?? []).filter(
+      (pr) => pr && pr.repository.nameWithOwner === repoFilter
+    );
+    // Override issueCount so the heading reflects the filtered count.
+    lists.appendChild(renderCategory({ ...cat, data: { issueCount: nodes.length, nodes } }));
+  }
 }
 
 function renderCategory(cat) {
@@ -126,6 +183,29 @@ function renderCategory(cat) {
   return section;
 }
 
+// Compact age badge whose color shifts the older the review request is.
+function ageBadge(iso) {
+  const ms = Date.now() - new Date(iso).getTime();
+  const days = ms / 86_400_000;
+  const level = days < 1 ? "fresh" : days < 3 ? "ok" : days < 7 ? "warn" : "stale";
+
+  const badge = document.createElement("span");
+  badge.className = `age ${level}`;
+  badge.textContent = humanizeAge(ms);
+  badge.title = `Review requested ${humanizeAge(ms)} ago`;
+  return badge;
+}
+
+function humanizeAge(ms) {
+  const m = Math.floor(ms / 60_000);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.floor(h / 24);
+  if (d < 7) return `${d}d`;
+  return `${Math.floor(d / 7)}w`;
+}
+
 const DECISION_LABEL = {
   APPROVED: "✓ approved",
   CHANGES_REQUESTED: "● changes requested",
@@ -151,9 +231,13 @@ function renderPr(pr) {
     const draft = document.createElement("span");
     draft.className = "badge";
     draft.textContent = "draft";
-    title.append(draft, " ");
+    title.append(draft);
   }
-  title.append(pr.title);
+  const text = document.createElement("span");
+  text.className = "pr-title-text";
+  text.textContent = pr.title;
+  title.append(text);
+  if (pr.requestedAt) title.append(ageBadge(pr.requestedAt));
 
   const meta = document.createElement("div");
   meta.className = "pr-meta";

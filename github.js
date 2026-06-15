@@ -41,6 +41,17 @@ const PR_FIELDS = `
       repository { nameWithOwner }
       author { login avatarUrl }
       reviewDecision
+      timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {
+        nodes {
+          ... on ReviewRequestedEvent {
+            createdAt
+            requestedReviewer {
+              ... on User { login }
+              ... on Bot { login }
+            }
+          }
+        }
+      }
     }
   }
 `;
@@ -58,8 +69,16 @@ const DASHBOARD_QUERY = `
 
 export async function fetchDashboard() {
   const data = await gh(DASHBOARD_QUERY);
+  const viewer = data.viewer.login;
+
+  // Stamp each review-requested PR with when the review was actually requested
+  // of the current user, so the popup can show a "how long ago" badge.
+  for (const pr of (data.reviewRequested.nodes ?? []).filter(Boolean)) {
+    pr.requestedAt = reviewRequestedAt(pr, viewer);
+  }
+
   const result = {
-    login: data.viewer.login,
+    login: viewer,
     categories: [
       { key: "reviewRequested", label: "Review requested", data: data.reviewRequested },
       { key: "assigned",        label: "Assigned to me",    data: data.assigned },
@@ -69,6 +88,16 @@ export async function fetchDashboard() {
   };
   await writeDashboardCache(result);
   return result;
+}
+
+// Most recent ReviewRequestedEvent addressed to the viewer (timelineItems come
+// in chronological order, so the last match is newest). Falls back to the most
+// recent request to anyone, then to the PR's updatedAt.
+function reviewRequestedAt(pr, viewer) {
+  const events = (pr.timelineItems?.nodes ?? []).filter((n) => n?.createdAt);
+  const mine = events.filter((n) => n.requestedReviewer?.login === viewer);
+  const pick = (mine.length ? mine : events).at(-1);
+  return pick?.createdAt ?? pr.updatedAt ?? null;
 }
 
 // --- dashboard cache (stale-while-revalidate) ---

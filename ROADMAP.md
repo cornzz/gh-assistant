@@ -1,0 +1,70 @@
+# GitHub Assistant — Feature Roadmap
+
+> Living doc. Built from a brainstorm pass; reorder as priorities shift.
+
+## Done / in progress
+
+- ✅ **Load all comments** — inject script, click "Load more" until the PR timeline is fully loaded.
+- ✅ **PAT sign-in** — paste a token, stored in `chrome.storage.local`; single swap-in point for OAuth later (`auth.js`).
+- ✅ **PR dashboard** — one GraphQL query, four categories: Review requested / Assigned / Created / Mentioned. Rows show repo, #, author, draft badge, review decision.
+- ✅ **Instant popup (cache)** — stale-while-revalidate: paint last result from `storage.local`, refresh in background.
+- ✅ **Open in current tab** — plain click opens in the active tab; ⌘/Ctrl/middle-click → new tab.
+- ✅ **Review-age badge** — "how long ago a review was requested", color shifts older → redder (fresh <1d, ok <3d, warn <7d, stale ≥7d).
+- ✅ **Repo filter** — client-side `<select>` populated from repos in results, persisted across opens. Upgrade path: server-side `repo:` search qualifier.
+
+## Constraints (every idea must respect these)
+
+- Extension only. **No backend, no OAuth client secret.** Auth = PAT (Bearer) against GitHub REST + GraphQL, or DOM injection on github.com.
+- State in `chrome.storage`. **`sync` is ~100KB total / 8KB per item** — sync only tiny identifier lists/settings; keep fat data in `local`.
+- Must work in **Firefox and Chrome** (use the `browser ?? chrome` shim, promise forms).
+- MV3 service worker dies after ~30s idle — periodic work needs **`chrome.alarms`**, not `setInterval`.
+- Recommended PAT scopes: `repo`, `read:org`, `notifications`.
+
+## Candidate features (impact-to-effort order)
+
+| # | Feature | Effort | Wow | Needs |
+|---|---------|--------|-----|-------|
+| A | **Pin PRs & issues** (user-requested) | M | med | `storage` (design below) |
+| B | **Notification triage inbox** | M | high | REST `/notifications`, `notifications` scope |
+| C | **Quick-filter box** over the dashboard | S | med | client-side only |
+| D | **CI / checks status badges** on rows | S–M | high | extra GraphQL fields (`statusCheckRollup`, `mergeable`) |
+| E | **"What changed since I last looked"** badges | M | high | `{prId: lastSeen}` in `storage.local` |
+| F | **One-click review actions** (approve / request changes) | M | high | GraphQL `addPullRequestReview`, `repo` scope |
+| G | **Stale-PR / aging detector** | S | med | client-side from `updatedAt` |
+| H | **Draft comment / review templates** | S–M | med | `storage.sync` (small text), inject into textarea |
+| I | **Toolbar badge count** (review-requested / unread) | S | med | `chrome.action.setBadgeText` + **`alarms`** |
+| J | **Keyboard nav / command palette** | M | high | popup JS, optional `chrome.commands` |
+| K | **Cross-repo search** (GraphQL `search`) | M | med | `repo` scope; debounce |
+| L | **Jump through my unresolved threads** on a PR | M | med | `chrome.scripting` + `reviewThreads` |
+| M | **Auto-load-all-comments on PR open** (toggle) | S | low | content script + `storage` bool |
+| N | **"Ready to merge" filter** | S | med | depends on D + `reviewDecision` |
+
+## Pin PRs & issues — design
+
+**Storage split:**
+- `chrome.storage.sync` → the pin list only, identifier-only so it cross-syncs and stays under quota:
+  ```jsonc
+  // key: "pins"
+  [{ "type": "pr", "owner": "acme", "repo": "web", "number": 482, "nodeId": "PR_...", "title": "Fix auth", "pinnedAt": 1718409600000 }]
+  ```
+  ~120 bytes/pin → real ceiling is the **8KB-per-item limit (~60–80 pins)**, not the 100KB total (one key). Shard to `pins_0/1` only if needed.
+- `chrome.storage.local` → cached hydrated live state (open/closed, CI, reviewDecision). Never sync volatile data.
+
+**Hydration:** capture the GraphQL **node ID** at pin time; on popup open, one batched `nodes(ids: [...])` query for all pins (no N+1). Use `... on PullRequest` / `... on Issue` inline fragments so one query covers both.
+
+**UX:** pin from (1) a dashboard row icon and (2) an injected button on `/pull/` & `/issues/` pages — both write the same `pins` key; `storage.onChanged` keeps the popup live. Render a **"Pinned" section at the top**, badge renderer branches on PR vs issue.
+
+**Caveats:** sync conflict resolution is last-write-wins per key (acceptable for a hackathon); guard the 8KB write.
+
+## Recommended next shortlist (best demo)
+
+**D (CI status) → A (Pins) → B (Notifications) → C (filter).** One coherent story: "your whole GitHub workday in one popup." D is ~30 min and makes the dashboard look alive; A is the emotional hook + explicit ask; B proves it's a real daily driver; C keeps a packed dashboard usable. Together: buildable in a hackathon, shared plumbing, at most one new PAT scope (`notifications`), zero risky browser permissions. Add I (badge count) only if there's time — it drags in `alarms`.
+
+## Traps (good-sounding, but fight the constraints)
+
+- **Real-time push** (new comment → instant toast) → needs webhooks → server. You can only **poll** (`alarms` + `notifications`, ~1 min floor). Sell as "checks every minute."
+- **Long-lived background loops** → MV3 kills the worker; use `chrome.alarms`.
+- **OAuth login button** → needs client secret / redirect handler. Stick with PAT.
+- **Syncing large data** → silently fails past 8KB/item. Sync only tiny lists.
+- **DOM-scraping core data** (review state, CI, counts) → GitHub reskins break it. Use the API for *data*; reserve injection for *actions*.
+- **N+1 GraphQL** per item → batch via `nodes(ids:)` / aliases.
