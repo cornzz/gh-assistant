@@ -1,5 +1,5 @@
 import { getToken, setToken, clearToken } from "./auth.js";
-import { fetchDashboard } from "./github.js";
+import { fetchDashboard, readDashboardCache, clearDashboardCache } from "./github.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -34,6 +34,7 @@ $("token-input").addEventListener("keydown", (e) => {
 // ---- dashboard ----
 $("signout").addEventListener("click", async () => {
   await clearToken();
+  await clearDashboardCache();
   await render();
 });
 
@@ -52,23 +53,52 @@ async function loadDashboard() {
   const lists = $("lists");
   const err = $("dash-error");
   err.hidden = true;
-  lists.innerHTML = `<p class="muted">Loading…</p>`;
+
+  // 1. Paint cached data instantly so the popup never shows a blank "Loading…".
+  const cached = await readDashboardCache();
+  if (cached) {
+    renderDashboard(cached);
+    setUpdating(true);
+  } else {
+    lists.innerHTML = `<p class="muted">Loading…</p>`;
+  }
+
+  // 2. Refresh in the background; fetchDashboard() updates the cache itself.
   try {
-    const { login, categories } = await fetchDashboard();
-    $("who").textContent = `@${login}`;
-    lists.innerHTML = "";
-    for (const cat of categories) lists.appendChild(renderCategory(cat));
+    const fresh = await fetchDashboard();
+    renderDashboard(fresh);
   } catch (e) {
     if (e.message === "BAD_TOKEN") {
       // Token was revoked/invalid — drop it and bounce back to sign-in.
       await clearToken();
+      await clearDashboardCache();
       await render();
       return;
     }
-    lists.innerHTML = "";
-    err.textContent = `Error: ${e.message}`;
+    // Keep any stale data on screen rather than blanking it out on a transient error.
+    if (!cached) lists.innerHTML = "";
+    err.textContent = `Error: ${e.message}${cached ? " — showing cached data" : ""}`;
     err.hidden = false;
+  } finally {
+    setUpdating(false);
   }
+}
+
+function setUpdating(on) {
+  $("updating").hidden = !on;
+}
+
+async function openInCurrentTab(url) {
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  if (tab) await api.tabs.update(tab.id, { url });
+  window.close();
+}
+
+function renderDashboard({ login, categories }) {
+  $("who").textContent = `@${login}`;
+  const lists = $("lists");
+  lists.innerHTML = "";
+  for (const cat of categories) lists.appendChild(renderCategory(cat));
 }
 
 function renderCategory(cat) {
@@ -106,8 +136,14 @@ function renderPr(pr) {
   const a = document.createElement("a");
   a.className = "pr";
   a.href = pr.url;
-  a.target = "_blank";
   a.rel = "noopener";
+  // Plain click → open in the current tab. ⌘/Ctrl (or middle-click) falls
+  // through to the browser default, which opens a new tab.
+  a.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.button !== 0) return;
+    e.preventDefault();
+    openInCurrentTab(pr.url);
+  });
 
   const title = document.createElement("div");
   title.className = "pr-title";

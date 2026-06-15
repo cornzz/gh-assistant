@@ -3,7 +3,9 @@
 // injected content script.
 import { getToken } from "./auth.js";
 
+const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
+const CACHE_KEY = "dashboardCache";
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -56,7 +58,7 @@ const DASHBOARD_QUERY = `
 
 export async function fetchDashboard() {
   const data = await gh(DASHBOARD_QUERY);
-  return {
+  const result = {
     login: data.viewer.login,
     categories: [
       { key: "reviewRequested", label: "Review requested", data: data.reviewRequested },
@@ -65,4 +67,23 @@ export async function fetchDashboard() {
       { key: "mentioned",       label: "Mentioned",         data: data.mentioned },
     ],
   };
+  await writeDashboardCache(result);
+  return result;
+}
+
+// --- dashboard cache (stale-while-revalidate) ---
+// Stored in storage.local so the popup can paint instantly on open, then
+// refresh in the background.
+
+export async function readDashboardCache() {
+  const { [CACHE_KEY]: cached } = await api.storage.local.get(CACHE_KEY);
+  return cached ?? null; // { ts, login, categories }
+}
+
+async function writeDashboardCache(result) {
+  await api.storage.local.set({ [CACHE_KEY]: { ...result, ts: Date.now() } });
+}
+
+export async function clearDashboardCache() {
+  await api.storage.local.remove(CACHE_KEY);
 }
