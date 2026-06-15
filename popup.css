@@ -273,6 +273,19 @@ header {
 .checks.failure { color: #e5534b; }
 .checks.pending { color: #bf8700; }
 
+/* Code changes — small file-diff icon button to the PR's Files view. */
+.files {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--muted);
+}
+.files svg { display: block; }
+.files:hover { color: var(--accent); border-color: transparent; background: none; }
+
 /* Deployment — small external-link icon button next to the comment button. */
 .deploy {
   flex: none;
@@ -286,6 +299,23 @@ header {
 .deploy svg { display: block; }
 .deploy:hover { color: var(--accent); border-color: transparent; background: none; }
 
+/* Leading PR-state icon (open / draft / merged / closed), GitHub colors. */
+.pr-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.pr-state svg { display: block; }
+.pr-state.open   { color: #1a7f37; }
+.pr-state.draft  { color: var(--muted); }
+.pr-state.merged { color: #8250df; }
+.pr-state.closed { color: #cf222e; }
+@media (prefers-color-scheme: dark) {
+  .pr-state.open   { color: #3fb950; }
+  .pr-state.merged { color: #a371f7; }
+  .pr-state.closed { color: #f85149; }
+}
+
 .badge {
   font-size: 10px;
   padding: 1px 4px;
@@ -297,6 +327,15 @@ header {
 
 /* Unread notification dot. */
 .notif-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* "Updated since you last opened it" dot on PR/issue rows. */
+.updated-dot {
   flex: none;
   width: 8px;
   height: 8px;

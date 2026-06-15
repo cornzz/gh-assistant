@@ -1,6 +1,7 @@
 import { getToken, setToken, clearToken } from "./auth.js";
 import { fetchDashboard, fetchItemMeta, readDashboardCache, clearDashboardCache } from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
+import { getSeenState, saveSeenState, isUpdated, emptySeen } from "./seen.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -10,6 +11,7 @@ let repoFilter = "";    // "" = all repositories
 let activeTab = "prs";  // "prs" | "issues"
 let pins = [];          // cached pin list from storage.sync
 let currentItem = null; // {type, owner, repo, number} of the active browser tab, or null
+let seenState = emptySeen(); // { initialized, seen: {url: updatedAt} } for "updated since last looked"
 
 function show(view) {
   $("signin").hidden = view !== "signin";
@@ -203,6 +205,9 @@ async function loadDashboard({ force = false } = {}) {
   // not stop the rest of the dashboard from rendering.
   pins = await getPins().catch(() => []);
 
+  // Load the "seen" baseline for "updated since last looked" badges.
+  seenState = await getSeenState().catch(() => emptySeen());
+
   // 1. Paint cached data instantly so the popup never shows a blank "Loading…".
   //    Ignore (and clear) any cache that predates the current data shape.
   let cached = await readDashboardCache();
@@ -253,9 +258,51 @@ async function openInCurrentTab(url) {
 
 function renderDashboard(data) {
   dashboard = data;
+  ensureSeeded(data);
   $("who").textContent = `@${data.login}`;
   populateRepoOptions(data);
   applyFilter();
+}
+
+// Every PR/issue node currently in the dashboard.
+function allItems(data) {
+  const out = [];
+  for (const cats of [data?.prs, data?.issues])
+    for (const cat of cats ?? [])
+      for (const n of (cat.data?.nodes ?? []).filter(Boolean)) out.push(n);
+  return out;
+}
+
+function nodeByUrl(url) {
+  return allItems(dashboard).find((n) => n.url === url) ?? null;
+}
+
+// On first ever run, record the current state as the baseline so the whole
+// dashboard isn't flagged as "new". No-op once a baseline exists.
+function ensureSeeded(data) {
+  if (seenState.initialized) return;
+  for (const item of allItems(data))
+    if (item.url && item.updatedAt) seenState.seen[item.url] = item.updatedAt;
+  seenState.initialized = true;
+  saveSeenState(seenState).catch(() => {}); // persist for the next open
+}
+
+// Mark an item as seen at its current updatedAt — i.e. the user just opened it.
+function markSeenByUrl(url) {
+  const updatedAt = nodeByUrl(url)?.updatedAt;
+  if (!updatedAt || seenState.seen[url] === updatedAt) return;
+  seenState.seen[url] = updatedAt;
+  seenState.initialized = true;
+  saveSeenState(seenState).catch(() => {});
+}
+
+// Small leading dot marking an item updated since the user last opened it.
+function updatedDot() {
+  const dot = document.createElement("span");
+  dot.className = "updated-dot";
+  dot.title = "Updated since you last opened it";
+  dot.setAttribute("aria-label", "Updated since you last opened it");
+  return dot;
 }
 
 // Repo options are derived from the repos actually present in the results, so
@@ -295,17 +342,18 @@ function applyFilter() {
   // Pinned items of the active tab's type come first.
   lists.appendChild(renderPinned());
 
+  const type = activeTab === "prs" ? "pr" : "issue";
   const categories = (activeTab === "prs" ? dashboard.prs : dashboard.issues) ?? [];
   for (const cat of categories) {
     if (!repoFilter) {
-      lists.appendChild(renderCategory(cat));
+      lists.appendChild(renderCategory(cat, type));
       continue;
     }
     const nodes = (cat.data?.nodes ?? []).filter(
       (item) => item && item.repository?.nameWithOwner === repoFilter
     );
     // Override issueCount so the heading reflects the filtered count.
-    lists.appendChild(renderCategory({ ...cat, data: { issueCount: nodes.length, nodes } }));
+    lists.appendChild(renderCategory({ ...cat, data: { issueCount: nodes.length, nodes } }, type));
   }
 }
 
@@ -338,6 +386,16 @@ function renderPinned() {
   return section;
 }
 
+// Find the live dashboard node for a pin so pinned rows can show the same
+// CI/deployment state as the category rows. Matched by canonical URL.
+function liveNodeFor(p) {
+  const cats = (p.type === "pr" ? dashboard?.prs : dashboard?.issues) ?? [];
+  for (const cat of cats)
+    for (const node of (cat.data?.nodes ?? []).filter(Boolean))
+      if (node.url === p.url) return node;
+  return null;
+}
+
 function renderPinnedRow(p) {
   const a = document.createElement("a");
   a.className = "pr";
@@ -345,6 +403,7 @@ function renderPinnedRow(p) {
   a.href = p.url;
   a.rel = "noopener";
   a.addEventListener("click", (e) => {
+    markSeenByUrl(p.url); // opening it counts as "looking"
     if (e.metaKey || e.ctrlKey || e.button !== 0) return;
     e.preventDefault();
     openInCurrentTab(p.url);
@@ -352,11 +411,19 @@ function renderPinnedRow(p) {
 
   const title = document.createElement("div");
   title.className = "pr-title";
+  // Live dashboard node (if this pin also appears there) carries state + CI +
+  // deployment + updatedAt; the pin itself stores none, so fall back to it.
+  const live = liveNodeFor(p);
+  if (live && isUpdated(seenState, live)) title.append(updatedDot());
+  title.append(stateBadge(live ?? p, p.type));
   const text = document.createElement("span");
   text.className = "pr-title-text";
   text.textContent = p.title;
   title.append(text);
+  if (live?.checks) title.append(checksBadge(live.checks, p.url));
+  if (p.type === "pr") title.append(filesButton(p.url));
   title.append(jumpButton(p.url));
+  if (live?.deployment) title.append(deployButton(live.deployment));
 
   const unpin = document.createElement("button");
   unpin.className = "unpin";
@@ -484,7 +551,7 @@ function renderNotification(n) {
   return a;
 }
 
-function renderCategory(cat) {
+function renderCategory(cat, type = "pr") {
   const section = document.createElement("section");
   section.className = "category";
 
@@ -505,7 +572,7 @@ function renderCategory(cat) {
     return section;
   }
 
-  for (const pr of nodes) section.append(renderPr(pr));
+  for (const pr of nodes) section.append(renderPr(pr, type));
   return section;
 }
 
@@ -552,6 +619,7 @@ function jumpButton(url) {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    markSeenByUrl(url); // opening it counts as "looking"
     openAndJump(url, e.metaKey || e.ctrlKey);
   });
   return btn;
@@ -570,7 +638,67 @@ const SVG = {
   // link-external (deployment)
   external:
     '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.854-1h4.146a.25.25 0 0 1 .25.25v4.146a.25.25 0 0 1-.427.177L13.03 4.03 9.28 7.78a.751.751 0 0 1-1.06-1.06l3.75-3.75-1.543-1.543A.25.25 0 0 1 10.604 1Z"/></svg>',
+  // file-diff (code changes)
+  diff:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M1 1.75C1 .784 1.784 0 2.75 0h7.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16H2.75A1.75 1.75 0 0 1 1 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h10.5a.25.25 0 0 0 .25-.25V4.664a.25.25 0 0 0-.073-.177l-2.914-2.914a.25.25 0 0 0-.177-.073ZM8 3.25a.75.75 0 0 1 .75.75v1.5h1.5a.75.75 0 0 1 0 1.5h-1.5v1.5a.75.75 0 0 1-1.5 0V7h-1.5a.75.75 0 0 1 0-1.5h1.5V4A.75.75 0 0 1 8 3.25Zm-3 8a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Z"/></svg>',
+  // git-pull-request (open PR)
+  prOpen:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z"/></svg>',
+  // git-pull-request-draft (draft PR)
+  prDraft:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 14a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM14 7.5a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm0-4.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z"/></svg>',
+  // git-merge (merged PR)
+  prMerged:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0 0 .005V3.25Z"/></svg>',
+  // git-pull-request-closed (closed PR)
+  prClosed:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 5.5a.75.75 0 0 1 .75.75v3.378a2.251 2.251 0 1 1-1.5 0V7.25a.75.75 0 0 1 .75-.75Zm-2.03-5.273a.75.75 0 0 1 1.06 0l.97.97.97-.97a.748.748 0 0 1 1.265.332.75.75 0 0 1-.205.729l-.97.97.97.97a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-.97-.97-.97.97a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l.97-.97-.97-.97a.75.75 0 0 1 0-1.06ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>',
+  // issue-opened (open issue)
+  issueOpen:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"/><path fill="currentColor" d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z"/></svg>',
+  // issue-closed (closed issue)
+  issueClosed:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l3.5-3.5Z"/><path fill="currentColor" d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0Zm-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0Z"/></svg>',
 };
+
+// Item state → icon + color class + label, keyed by type. The dashboard only
+// fetches open items, so open/draft are what normally render; the other states
+// are here for any pin or future state-carrying data.
+const STATE = {
+  pr: {
+    OPEN:   { icon: SVG.prOpen,   level: "open",   label: "Open pull request" },
+    DRAFT:  { icon: SVG.prDraft,  level: "draft",  label: "Draft pull request" },
+    MERGED: { icon: SVG.prMerged, level: "merged", label: "Merged pull request" },
+    CLOSED: { icon: SVG.prClosed, level: "closed", label: "Closed pull request" },
+  },
+  issue: {
+    OPEN:   { icon: SVG.issueOpen,   level: "open",   label: "Open issue" },
+    CLOSED: { icon: SVG.issueClosed, level: "merged", label: "Closed issue" },
+  },
+};
+
+// Resolve an item node to a STATE key from whatever fields are present.
+function stateKey(item, type) {
+  const s = (item.state || "").toUpperCase();
+  if (type === "pr") {
+    if (item.isDraft) return "DRAFT";
+    if (s === "MERGED" || item.merged) return "MERGED";
+  }
+  if (s === "CLOSED" || item.closed) return "CLOSED";
+  return "OPEN";
+}
+
+// Small leading state icon (PR or issue), replacing the old "draft" text pill.
+function stateBadge(item, type) {
+  const states = STATE[type] ?? STATE.pr;
+  const s = states[stateKey(item, type)] ?? states.OPEN;
+  const span = document.createElement("span");
+  span.className = `pr-state ${s.level}`;
+  span.innerHTML = s.icon;
+  span.title = s.label;
+  span.setAttribute("aria-label", s.label);
+  return span;
+}
 
 // StatusCheckRollup state → icon + color + label.
 const CHECKS = {
@@ -581,10 +709,14 @@ const CHECKS = {
   EXPECTED: { icon: SVG.dot,   level: "pending", label: "queued" },
 };
 
-// Open a URL in a new tab (these are drill-down actions; keep the user's place).
-function openExternal(url) {
-  api.tabs.create({ url });
-  window.close();
+// Open a URL in the current tab by default; ⌘/Ctrl opens it in a new tab.
+function openExternal(url, newTab) {
+  if (newTab) {
+    api.tabs.create({ url });
+    window.close();
+  } else {
+    openInCurrentTab(url); // already closes the popup
+  }
 }
 
 // GitHub-style clickable CI icon: green check / red cross / amber dot, linking
@@ -600,7 +732,22 @@ function checksBadge(state, prUrl) {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openExternal(`${prUrl}/checks`);
+    openExternal(`${prUrl}/checks`, e.metaKey || e.ctrlKey);
+  });
+  return btn;
+}
+
+// Small icon button to the PR's "Files changed" diff view.
+function filesButton(prUrl) {
+  const btn = document.createElement("button");
+  btn.className = "files";
+  btn.innerHTML = SVG.diff;
+  btn.title = "View code changes";
+  btn.setAttribute("aria-label", "View code changes");
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openExternal(`${prUrl}/files`, e.metaKey || e.ctrlKey);
   });
   return btn;
 }
@@ -615,12 +762,12 @@ function deployButton(dep) {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openExternal(dep.url);
+    openExternal(dep.url, true); // deployment always opens in a new tab
   });
   return btn;
 }
 
-function renderPr(pr) {
+function renderPr(pr, type = "pr") {
   const a = document.createElement("a");
   a.className = "pr";
   if (isCurrentlyOpen(pr.url)) a.classList.add("current");
@@ -629,6 +776,7 @@ function renderPr(pr) {
   // Plain click → open in the current tab. ⌘/Ctrl (or middle-click) falls
   // through to the browser default, which opens a new tab.
   a.addEventListener("click", (e) => {
+    markSeenByUrl(pr.url); // opening it counts as "looking"
     if (e.metaKey || e.ctrlKey || e.button !== 0) return;
     e.preventDefault();
     openInCurrentTab(pr.url);
@@ -636,18 +784,15 @@ function renderPr(pr) {
 
   const title = document.createElement("div");
   title.className = "pr-title";
-  if (pr.isDraft) {
-    const draft = document.createElement("span");
-    draft.className = "badge";
-    draft.textContent = "draft";
-    title.append(draft);
-  }
+  if (isUpdated(seenState, pr)) title.append(updatedDot());
+  title.append(stateBadge(pr, type));
   const text = document.createElement("span");
   text.className = "pr-title-text";
   text.textContent = pr.title;
   title.append(text);
   if (pr.requestedAt) title.append(ageBadge(pr.requestedAt));
   if (pr.checks) title.append(checksBadge(pr.checks, pr.url));
+  if (type === "pr") title.append(filesButton(pr.url));
   title.append(jumpButton(pr.url));
   if (pr.deployment) title.append(deployButton(pr.deployment));
 
