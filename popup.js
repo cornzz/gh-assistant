@@ -6,6 +6,7 @@ import {
   fetchMentionsPage,
   dashboardItems,
   readDashboardCache,
+  writeDashboardCache,
   clearDashboardCache,
   setPullRequestDraft,
   cancelPipeline,
@@ -27,6 +28,7 @@ const PIN_STATES_KEY = "pinStatesV1"; // cache so pin icons don't flash "open"
 let currentItem = null; // {type, owner, repo, number} of the active browser tab, or null
 let seenState = emptySeen(); // { initialized, seen: {url: updatedAt} } for "updated since last looked"
 let searchQuery = "";   // lower-cased quick-filter text (cmd+f), "" = no filter
+let unreadOnly = false;  // when true, show only items with an unread change (blue dot)
 
 // Mentions shown in the bell panel. `items` accumulates across "load more"
 // pages; `shown` is how many of them are currently visible.
@@ -84,6 +86,25 @@ $("refresh").addEventListener("click", () => loadDashboard({ force: true }));
 $("repo-filter").addEventListener("change", async (e) => {
   repoFilter = e.target.value;
   await api.storage.local.set({ repoFilter });
+  applyFilter();
+});
+
+// ---- "unread only" filter (items with an unread-change blue dot) ----
+function reflectUnreadToggle() {
+  const btn = $("unread-toggle");
+  const hasUnread =
+    seenState.initialized && dashboardItems(dashboard).some((it) => isUpdated(seenState, it));
+  // Hide the toggle when there's nothing to filter — but keep it while the
+  // filter is on, so you can always switch it back off (and aren't stranded in
+  // an empty "unread-only" view once the last item is read).
+  btn.hidden = !hasUnread && !unreadOnly;
+  btn.setAttribute("aria-pressed", String(unreadOnly));
+}
+
+$("unread-toggle").addEventListener("click", async () => {
+  unreadOnly = !unreadOnly;
+  reflectUnreadToggle();
+  await api.storage.local.set({ unreadOnly });
   applyFilter();
 });
 
@@ -282,18 +303,47 @@ function ownerRepoOf(node, pin) {
   return { owner, repo };
 }
 
-// Build the action list for a PR node. Actions only apply to open PRs we have a
-// node id / head commit for; returns [] when nothing is actionable.
+// Pin/unpin action for a row. A pinned row (pin present) always offers unpin; a
+// dashboard row toggles based on whether that item is already pinned. Identity
+// comes from the item URL, so this works for PRs and issues alike. `reload:
+// false` because pin writes go to storage.sync — storage.onChanged re-renders
+// the dashboard, so no network refetch is needed.
+function pinAction(node, pin) {
+  if (pin) return { label: "Unpin", reload: false, run: () => removePin(pin) };
+  const item = parseGithubItem(node?.url);
+  if (!item) return null;
+  if (isPinned(item)) return { label: "Unpin", reload: false, run: () => removePin(item) };
+  return {
+    label: "Pin",
+    reload: false,
+    run: () => addPin({ ...item, title: node.title, url: node.url, pinnedAt: Date.now() }),
+  };
+}
+
+// Build the right-click action list for a PR/issue row: pin/unpin first, then —
+// for open PRs we have a node id / head commit for — draft and pipeline actions.
 function prMenuActions(node, pin) {
-  if (!node) return [];
-  const { owner, repo } = ownerRepoOf(node, pin);
   const actions = [];
+
+  const pa = pinAction(node, pin);
+  if (pa) actions.push(pa);
+
+  if (!node) return actions;
+  const { owner, repo } = ownerRepoOf(node, pin);
 
   if (node.id) {
     const draft = !!node.isDraft;
     actions.push({
       label: draft ? "Mark as ready for review" : "Convert to draft",
-      run: () => setPullRequestDraft(node.id, !draft),
+      // GitHub's search index (which backs the dashboard) lags a draft toggle by
+      // several seconds, so a force-refetch would show the PR's category row as
+      // still-open while the pinned row (direct node lookup) is already draft.
+      // Patch every in-memory instance ourselves instead; the next sync confirms.
+      reload: false,
+      run: async () => {
+        await setPullRequestDraft(node.id, !draft);
+        applyDraftLocally(node.url, !draft);
+      },
     });
   }
 
@@ -307,6 +357,19 @@ function prMenuActions(node, pin) {
   }
 
   return actions;
+}
+
+// Reflect a draft toggle everywhere the PR shows up — every dashboard node for
+// that URL, the pinned-row state cache, and the persisted dashboard cache (so
+// re-opening the popup stays consistent) — then re-render. This sidesteps
+// GitHub's lagging search index instead of waiting for it to catch up.
+function applyDraftLocally(url, isDraft) {
+  if (!url) return;
+  for (const it of dashboardItems(dashboard)) if (it.url === url) it.isDraft = isDraft;
+  pinStates[url] = { state: pinStates[url]?.state ?? "OPEN", isDraft };
+  api.storage.local.set({ [PIN_STATES_KEY]: pinStates }).catch(() => {});
+  if (dashboard) writeDashboardCache(dashboard).catch(() => {});
+  applyFilter();
 }
 
 // Wire a right-click on a PR row to a context menu of the given actions.
@@ -332,7 +395,8 @@ function openCtxMenu(x, y, actions) {
       closeCtxMenu();
       try {
         await action.run();
-        await loadDashboard({ force: true }); // reflect the new state
+        // Pin/unpin re-render via storage.onChanged; other actions re-fetch.
+        if (action.reload !== false) await loadDashboard({ force: true });
       } catch (err) {
         const errEl = $("dash-error");
         errEl.textContent = `Action failed: ${err.message}`;
@@ -368,8 +432,9 @@ async function loadDashboard({ force = false } = {}) {
   // run) or on a manual refresh — never on a fixed 1-minute timer.
   const intervalMs = (await getRefreshMin()) * 60_000;
 
-  // Restore the saved repo filter so it applies to both cached and fresh data.
-  ({ repoFilter = "" } = await api.storage.local.get("repoFilter"));
+  // Restore the saved repo + unread filters so they apply to cached and fresh data.
+  ({ repoFilter = "", unreadOnly = false } = await api.storage.local.get(["repoFilter", "unreadOnly"]));
+  reflectUnreadToggle();
 
   // Load pins for the "Pinned" section. Resilient: a storage.sync failure must
   // not stop the rest of the dashboard from rendering.
@@ -552,6 +617,7 @@ function populateRepoOptions(data) {
 function applyFilter() {
   if (!dashboard) return;
   renderMentions();
+  reflectUnreadToggle();
   const lists = $("lists");
   lists.innerHTML = "";
 
@@ -560,17 +626,26 @@ function applyFilter() {
 
   const type = activeTab === "prs" ? "pr" : "issue";
   const categories = (activeTab === "prs" ? dashboard.prs : dashboard.issues) ?? [];
-  const filtering = !!repoFilter || !!searchQuery;
+  const filtering = !!repoFilter || !!searchQuery || unreadOnly;
   for (const cat of categories) {
     let nodes = (cat.data?.nodes ?? []).filter(Boolean);
     if (repoFilter) nodes = nodes.filter((item) => item.repository?.nameWithOwner === repoFilter);
     if (searchQuery) nodes = nodes.filter(matchesSearch);
-    // While searching, drop categories with no match to cut the noise.
-    if (searchQuery && nodes.length === 0) continue;
+    if (unreadOnly) nodes = nodes.filter((item) => isUpdated(seenState, item));
+    // Drop categories with no match while searching or showing unread-only, to
+    // cut the noise (a repo filter still shows empty categories, as before).
+    if ((searchQuery || unreadOnly) && nodes.length === 0) continue;
     // Override issueCount to the filtered count, but keep the true (possibly
     // capped) total when nothing is filtered.
     const data = filtering ? { issueCount: nodes.length, nodes } : cat.data;
     lists.appendChild(renderCategory({ ...cat, data }, type));
+  }
+  // Make a fully-filtered-away view explicit instead of showing a blank panel.
+  if ((searchQuery || unreadOnly) && lists.childElementCount === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = searchQuery ? "No matches." : "Nothing unread here.";
+    lists.appendChild(empty);
   }
   updateToolbarDot();
 }
@@ -582,10 +657,16 @@ function renderPinned() {
   let items = pins.filter((p) => p.type === type);
   if (repoFilter) items = items.filter((p) => `${p.owner}/${p.repo}` === repoFilter);
   if (searchQuery) items = items.filter(matchesSearch);
+  if (unreadOnly) {
+    items = items.filter((p) => {
+      const live = liveNodeFor(p);
+      return live && isUpdated(seenState, live);
+    });
+  }
   items = items.slice().sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
 
-  // While searching, an empty Pinned section is just noise — omit it.
-  if (searchQuery && items.length === 0) return document.createDocumentFragment();
+  // While filtering, an empty Pinned section is just noise — omit it.
+  if ((searchQuery || unreadOnly) && items.length === 0) return document.createDocumentFragment();
 
   const section = document.createElement("section");
   section.className = "category";
@@ -666,9 +747,9 @@ function renderPinnedRow(p) {
   meta.textContent = `${p.owner}/${p.repo} #${p.number}`;
 
   a.append(title, meta);
-  // Pinned PRs can act too, but only when the dashboard has a live node (open
-  // PRs you're involved in) carrying the id + head commit the actions need.
-  if (p.type === "pr" && live) attachContextMenu(a, live, p);
+  // Right-click offers unpin on every pinned row; a live node (open PRs you're
+  // involved in) adds the draft/pipeline actions on top.
+  attachContextMenu(a, live, p);
   return a;
 }
 
@@ -1046,7 +1127,8 @@ function renderPr(pr, type = "pr") {
   meta.append(`${pr.repository.nameWithOwner} #${pr.number} · @${pr.author?.login ?? "?"}${decision}`);
 
   a.append(title, meta);
-  if (type === "pr") attachContextMenu(a, pr);
+  // Right-click → pin/unpin on every row; PR rows also get draft/pipeline actions.
+  attachContextMenu(a, pr);
   return a;
 }
 

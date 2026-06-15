@@ -383,7 +383,7 @@ export async function readDashboardCache() {
   return cached ?? null; // { ts, login, categories }
 }
 
-async function writeDashboardCache(result) {
+export async function writeDashboardCache(result) {
   await api.storage.local.set({ [CACHE_KEY]: { ...result, ts: Date.now() } });
 }
 

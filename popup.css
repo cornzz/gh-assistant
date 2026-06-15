@@ -143,6 +143,33 @@ header {
 .tab:hover { color: var(--fg); border-color: transparent; border-bottom-color: var(--border); }
 .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 
+/* "Unread only" toggle — a pill pushed to the right edge of the tabs row. */
+.unread-toggle {
+  margin-left: auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  margin-bottom: 3px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.unread-toggle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.unread-toggle[aria-pressed="true"] {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.unread-toggle[aria-pressed="true"] .unread-toggle-dot { background: #fff; }
+.unread-toggle[hidden] { display: none; }
+
 /* Unpin "×" on pinned rows. */
 .unpin {
   flex: none;

@@ -158,8 +158,13 @@ function loadAndScrollToMine(fallbackLogin) {
 const SYNC_ALARM = "syncDashboard";
 
 async function setBadgeDot(on) {
-  await api.action.setBadgeBackgroundColor({ color: "#2f81f7" });
   await api.action.setBadgeText({ text: on ? "●" : "" });
+  if (!on) return;
+  // The "●" glyph otherwise renders in the default (dark) text colour on a
+  // coloured pill — looking like a black dot. Make the badge background
+  // transparent and colour the glyph itself blue so it reads as a clean dot.
+  await api.action.setBadgeBackgroundColor({ color: [0, 0, 0, 0] });
+  await api.action.setBadgeTextColor?.({ color: "#2f81f7" });
 }
 
 async function syncDashboard() {
