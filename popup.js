@@ -87,7 +87,8 @@ $("refresh").addEventListener("click", () => loadDashboard({ force: true }));
 $("repo-filter").addEventListener("change", async (e) => {
   repoFilter = e.target.value;
   await api.storage.local.set({ repoFilter });
-  applyFilter();
+  applyFilter();   // re-scope PR/issue lists (and client-filter mentions) instantly
+  loadMentions();  // refetch the mentions panel scoped to the repo, server-side
 });
 
 // ---- "unread only" filter (items with an unread-change blue dot) ----
@@ -571,6 +572,9 @@ function renderDashboard(data) {
   $("who").textContent = `@${data.login}`;
   populateRepoOptions(data);
   applyFilter();
+  // The seed above is repo-agnostic; if a repo filter is already active, refetch
+  // the mentions panel scoped to it so it isn't limited to the seeded few.
+  if (repoFilter) loadMentions();
 }
 
 function nodeByUrl(url) {
@@ -792,6 +796,7 @@ function renderPinnedRow(p) {
   title.append(text);
   if (live?.checks) title.append(checksBadge(live.checks, p.url));
   if (p.type === "pr") title.append(filesButton(p.url));
+  if (p.type === "issue" && live?.linkedPr) title.append(linkedPrButton(live.linkedPr));
   title.append(jumpButton(p.url));
   if (live?.deployment) title.append(deployButton(live.deployment));
 
@@ -823,6 +828,31 @@ function renderPinnedRow(p) {
 // Shows the most recent @-mentions, newest first, 4 at a time with "load more".
 // The bell button carries a dot whenever any mention is unread.
 
+// Mentions scoped to the selected repository — the dropdown mirrors the repo
+// filter applied to the PR/issue lists. The items are already scoped server-side
+// (see loadMentions); this guards the brief window before a refetch resolves.
+function visibleMentions() {
+  return repoFilter ? mentions.items.filter((m) => m.repo === repoFilter) : mentions.items;
+}
+
+// (Re)load the mentions panel scoped to the current repo filter. The search is
+// scoped server-side via a `repo:` qualifier, so the panel shows that repo's
+// mentions in full rather than whatever survives client-filtering the latest
+// few. Called on filter change and after the initial seed when a filter is set.
+async function loadMentions() {
+  try {
+    const res = await fetchMentions(null, MENTION_PAGE, repoFilter || null);
+    mentions.items = res.mentions;
+    mentions.cursor = res.cursor;
+    mentions.hasMore = res.hasMore;
+    mentions.error = null;
+  } catch (e) {
+    mentions.error = String(e?.message ?? e);
+  }
+  mentionsShown = MENTION_PAGE;
+  renderMentions();
+}
+
 function renderMentions() {
   const wrap = $("notifications");
   wrap.innerHTML = "";
@@ -833,13 +863,14 @@ function renderMentions() {
   dot.hidden = !anyUnread;
   dot.title = anyUnread ? "Unread mentions" : "";
 
+  const items = visibleMentions();
   const section = document.createElement("section");
   section.className = "category";
   const heading = document.createElement("h2");
   heading.append("Mentions");
   const count = document.createElement("span");
   count.className = "count";
-  count.textContent = mentions.items.length + (mentions.hasMore ? "+" : "");
+  count.textContent = items.length + (mentions.hasMore ? "+" : "");
   heading.append(" ", count);
   section.append(heading);
 
@@ -851,19 +882,23 @@ function renderMentions() {
     wrap.append(section);
     return;
   }
-  if (mentions.items.length === 0) {
+  if (items.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = "No mentions.";
+    // When filtering, matching mentions may still be in unfetched pages — keep a
+    // "load more" below so they can be dug up rather than dead-ending here.
+    empty.textContent = repoFilter ? "No mentions in this repository." : "No mentions.";
     section.append(empty);
-    wrap.append(section);
-    return;
+    if (!(repoFilter && mentions.hasMore)) {
+      wrap.append(section);
+      return;
+    }
   }
 
-  for (const m of mentions.items.slice(0, mentionsShown)) section.append(renderMentionRow(m));
+  for (const m of items.slice(0, mentionsShown)) section.append(renderMentionRow(m));
 
   // "Load more" while there are hidden mentions already fetched, or more pages.
-  if (mentionsShown < mentions.items.length || mentions.hasMore) {
+  if (mentionsShown < items.length || mentions.hasMore) {
     const more = document.createElement("button");
     more.className = "load-more";
     more.textContent = "Load more";
@@ -958,7 +993,7 @@ function renderMentionRow(m) {
 // Reveal another batch of mentions: show any already-fetched-but-hidden ones
 // first, otherwise fetch the next page via the GraphQL cursor.
 async function loadMoreMentions(btn) {
-  if (mentionsShown < mentions.items.length) {
+  if (mentionsShown < visibleMentions().length) {
     mentionsShown += MENTION_PAGE;
     renderMentions();
     return;
@@ -968,7 +1003,7 @@ async function loadMoreMentions(btn) {
   btn.disabled = true;
   btn.textContent = "Loading…";
   try {
-    const next = await fetchMentions(mentions.cursor);
+    const next = await fetchMentions(mentions.cursor, MENTION_PAGE, repoFilter || null);
     mentions.cursor = next.cursor;
     mentions.hasMore = next.hasMore;
     const have = new Set(mentions.items.map((m) => m.url));

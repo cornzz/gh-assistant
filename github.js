@@ -324,7 +324,7 @@ function previewText(text, max = 400) {
 // `after` is a GraphQL cursor for "load more"; null fetches the first page.
 // Each result carries `text` (latest comment, else the body) so the popup can
 // show a one-line preview anchored at the @-mention.
-export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
+export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE, repo = null) {
   const fields = `
     title url updatedAt repository { nameWithOwner }
     bodyText
@@ -339,7 +339,10 @@ export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
         }
       }
     }`;
-  const data = await gh(query, { q: "mentions:@me sort:updated-desc", first, after });
+  // Scope to a single repo server-side when asked — filtering the latest few
+  // mentions client-side would leave almost nothing for the selected repo.
+  const q = `${repo ? `repo:${repo} ` : ""}mentions:@me sort:updated-desc`;
+  const data = await gh(query, { q, first, after });
   const s = data.search ?? {};
   return {
     mentions: (s.nodes ?? []).filter(Boolean).map((n) => ({
