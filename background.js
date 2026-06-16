@@ -1,5 +1,5 @@
 // `chrome` works in both Chrome and Firefox; `browser` only exists in Firefox.
-import { fetchDashboard, clearDashboardCache, dashboardItems, readDashboardCache } from "./github.js";
+import { fetchDashboard, clearDashboardCache, dashboardItems, readDashboardCache, clearMentionUnread } from "./github.js";
 import { getSeenState, isUpdated } from "./seen.js";
 import { getToken } from "./auth.js";
 import { getRefreshMin, REFRESH_KEY } from "./settings.js";
@@ -15,11 +15,16 @@ const SPINNER_FRAMES = [
 // ---- messages from the popup ----
 api.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "openAndJump" && msg.url) {
-    openAndJump(msg.url, !!msg.newTab);
+    openAndJump(msg.url, !!msg.newTab, msg.target === "mention" ? "mention" : "mine");
   } else if (msg?.type === "setDot") {
     // The popup just recomputed the unread state (e.g. you dismissed a dot) —
     // mirror it on the icon instantly instead of waiting for the next sync.
     setBadgeDot(!!msg.on);
+  } else if (msg?.type === "markRead" && msg.id) {
+    // Update the cached unread list + clear the thread on GitHub, then refresh
+    // the icon dot. Runs in the background so it survives the popup closing
+    // (e.g. when you click a mention to open it).
+    clearMentionUnread(msg.id, msg.url).then(refreshBadgeFromCache).catch(() => {});
   }
 });
 
@@ -27,11 +32,11 @@ api.runtime.onMessage.addListener((msg) => {
 // icon and inject the load-all-comments + scroll-to-my-comment script. If the
 // item is already open in the active tab, skip the navigation (no reload) and
 // just scroll.
-async function openAndJump(url, newTab) {
+async function openAndJump(url, newTab, target = "mine") {
   if (!newTab) {
     const [active] = await api.tabs.query({ active: true, currentWindow: true });
     if (active?.id != null && itemKey(active.url) && itemKey(active.url) === itemKey(url)) {
-      await spinAndJump(active.id);
+      await spinAndJump(active.id, target);
       return;
     }
   }
@@ -51,7 +56,7 @@ async function openAndJump(url, newTab) {
     }
   }
   await waitForComplete(tabId);
-  await spinAndJump(tabId);
+  await spinAndJump(tabId, target);
 }
 
 // Identity key for a github.com PR/issue URL ("pull:owner/repo#123"), or null.
@@ -81,7 +86,7 @@ function waitForComplete(tabId, timeoutMs = 20000) {
 // Load every comment on the current PR/issue, then scroll to the user's last
 // comment. The toolbar icon spins until the injected promise resolves (i.e.
 // loading + scrolling finished), so it keeps spinning after the popup closes.
-async function spinAndJump(tabId) {
+async function spinAndJump(tabId, target = "mine") {
   let frame = 0;
   api.action.setIcon({ tabId, path: SPINNER_FRAMES[0] });
   const timer = setInterval(() => {
@@ -94,10 +99,12 @@ async function spinAndJump(tabId) {
   const cache = await readDashboardCache();
   const fallbackLogin = cache?.login ?? null;
 
+  // "mine" → my last comment; "mention" → the last comment that @-mentions me.
+  const func = target === "mention" ? loadAndScrollToMention : loadAndScrollToMine;
   try {
     await api.scripting.executeScript({
       target: { tabId },
-      func: loadAndScrollToMine,
+      func,
       args: [fallbackLogin],
     });
   } catch (e) {
@@ -149,6 +156,45 @@ function loadAndScrollToMine(fallbackLogin) {
   })();
 }
 
+// Injected into the page. Loads all comments, then scrolls to and highlights the
+// last place the current user is @-mentioned (a comment, review, or the body).
+// Used when opening a mention from the bell panel.
+function loadAndScrollToMention(fallbackLogin) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  return (async () => {
+    // 1. Expand all paginated content so the mention is on the page.
+    for (let i = 0; i < 100; i++) {
+      const btn = document.querySelector(".ajax-pagination-btn");
+      if (!btn) break;
+      btn.click();
+      await sleep(1000);
+    }
+    await sleep(400);
+
+    // 2. Who am I on this page?
+    const login =
+      document.querySelector('meta[name="user-login"]')?.content || fallbackLogin;
+    if (!login) return;
+    const me = login.toLowerCase();
+
+    // 3. The last @-mention of me (mention links render as `@login`).
+    const mentions = Array.from(document.querySelectorAll("a.user-mention")).filter(
+      (a) => a.textContent.trim().replace(/^@/, "").toLowerCase() === me
+    );
+    const last = mentions[mentions.length - 1];
+    if (!last) return; // not found in the rendered DOM — leave the page at the top
+
+    last.scrollIntoView({ behavior: "smooth", block: "center" });
+
+    // 4. Brief highlight on the mention itself.
+    const prev = last.style.backgroundColor;
+    last.style.transition = "background-color 0.3s";
+    last.style.borderRadius = "3px";
+    last.style.backgroundColor = "rgba(47, 129, 247, 0.4)";
+    setTimeout(() => { last.style.backgroundColor = prev; }, 2400);
+  })();
+}
+
 // ---- background sync + toolbar dot ----
 // On a configurable interval we re-fetch the whole dashboard (which also warms
 // the popup's cache so it opens instantly) and light a blue dot on the icon
@@ -167,6 +213,23 @@ async function setBadgeDot(on) {
   await api.action.setBadgeTextColor?.({ color: "#2f81f7" });
 }
 
+// Light the dot when something changed since you last looked (a new/updated PR
+// or issue) or there's an unread mention. Only flag dashboard changes once a
+// baseline exists (set on first popup open) — else the whole dashboard is "new".
+async function updateBadge(data) {
+  const seen = await getSeenState();
+  const changed =
+    seen.initialized && dashboardItems(data).some((it) => isUpdated(seen, it));
+  const unreadMention = (data?.notifications?.unreadCount ?? 0) > 0;
+  await setBadgeDot(changed || unreadMention);
+}
+
+// Recompute the dot from the cached dashboard (after a mark-read, no refetch).
+async function refreshBadgeFromCache() {
+  const data = await readDashboardCache();
+  if (data) await updateBadge(data);
+}
+
 async function syncDashboard() {
   if (!(await getToken())) {
     await setBadgeDot(false);
@@ -174,13 +237,7 @@ async function syncDashboard() {
   }
   try {
     const data = await fetchDashboard(); // also writes the popup cache
-    const seen = await getSeenState();
-    // Only flag dashboard changes once a baseline exists (set on first popup
-    // open) — otherwise the whole dashboard would read as "new".
-    const changed =
-      seen.initialized && dashboardItems(data).some((it) => isUpdated(seen, it));
-    const unreadMention = (data.notifications?.unreadCount ?? 0) > 0;
-    await setBadgeDot(changed || unreadMention);
+    await updateBadge(data);
   } catch (e) {
     if (e.message === "BAD_TOKEN") {
       await clearDashboardCache();

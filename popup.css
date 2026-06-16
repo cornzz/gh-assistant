@@ -228,16 +228,16 @@ header {
   align-items: center;
 }
 #notif-btn svg { display: block; }
-/* Bell dot — a small blue dot when there's an unread mention. */
+/* Bell dot — a blue dot when there's an unread mention. */
 .notif-count {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 8px;
-  height: 8px;
+  top: -4px;
+  right: -4px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: var(--accent);
-  border: 1.5px solid var(--bg);
+  border: 2px solid var(--bg);
 }
 .notif-count[hidden] { display: none; }
 .menu-label { font-size: 11px; color: var(--muted); }
@@ -396,13 +396,27 @@ header {
   text-transform: uppercase;
 }
 
-/* Unread notification dot. */
+/* Unread notification dot — a button: click to mark the mention read. */
 .notif-dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: none;
   border-radius: 50%;
   background: var(--accent);
+  cursor: pointer;
+}
+.notif-dot:hover { background: var(--fg); border-color: transparent; }
+
+/* One-line preview of a mention's text in the bell panel. */
+.pr-snippet {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* "Updated since you last opened it" dot on PR/issue rows. It's a button: click

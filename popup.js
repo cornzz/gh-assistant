@@ -34,7 +34,7 @@ let unreadOnly = false;  // when true, show only items with an unread change (bl
 // `items` accumulates across "load more" pages via the GraphQL `cursor`;
 // `shown` is how many are visible; `unread` is the set of unread mention URLs.
 const MENTION_PAGE = 4;
-let mentions = { items: [], cursor: null, hasMore: false, error: null, unread: new Set() };
+let mentions = { items: [], cursor: null, hasMore: false, error: null, unread: new Set(), threadByUrl: new Map() };
 let mentionsShown = MENTION_PAGE;
 
 function show(view) {
@@ -456,11 +456,12 @@ function openCtxMenu(x, y, actions) {
   ctxMenuEl = menu;
 }
 
-// Open a PR/issue and, once it's loaded, scroll to my last comment. The
-// background script handles the navigate → wait → inject sequence, so it keeps
-// running after this popup closes.
-function openAndJump(url, newTab) {
-  api.runtime.sendMessage({ type: "openAndJump", url, newTab });
+// Open a PR/issue and, once it's loaded, scroll to a target: "mine" (my last
+// comment, the jump button) or "mention" (the last place I'm @-mentioned, the
+// bell panel). The background script handles navigate → wait → inject, so it
+// keeps running after this popup closes.
+function openAndJump(url, newTab, target = "mine") {
+  api.runtime.sendMessage({ type: "openAndJump", url, newTab, target });
   window.close();
 }
 
@@ -557,12 +558,14 @@ function renderDashboard(data) {
   dashboard = data;
   ensureSeeded(data);
   // Seed the bell panel from the freshly painted data (first page of mentions).
+  const unread = data.notifications?.unread ?? [];
   mentions = {
     items: data.notifications?.mentions ?? [],
     cursor: data.notifications?.cursor ?? null,
     hasMore: data.notifications?.hasMore ?? false,
     error: data.notifications?.error ?? null,
-    unread: new Set(data.notifications?.unreadUrls ?? []),
+    unread: new Set(unread.map((u) => u.url)),
+    threadByUrl: new Map(unread.map((u) => [u.url, u.id])),
   };
   mentionsShown = MENTION_PAGE;
   $("who").textContent = `@${data.login}`;
@@ -616,7 +619,7 @@ function updatedDot(url) {
 function updateToolbarDot() {
   const items = dashboardItems(dashboard);
   const changed = seenState.initialized && items.some((it) => isUpdated(seenState, it));
-  const mentionUnread = (dashboard?.notifications?.unreadCount ?? 0) > 0;
+  const mentionUnread = mentions.unread.size > 0; // live set, so it tracks mark-read
   api.runtime.sendMessage({ type: "setDot", on: changed || mentionUnread }).catch(() => {});
 }
 
@@ -855,23 +858,58 @@ function renderMentions() {
   wrap.append(section);
 }
 
+// Mark a mention read: clears its unread dot locally and tells the background
+// to clear the notification thread on GitHub. No-op if it isn't unread.
+function markMentionRead(url) {
+  if (!mentions.unread.has(url)) return;
+  mentions.unread.delete(url);
+  // The background does the GitHub mark-read + cache update (so it persists and
+  // survives the popup closing); we just update the in-memory UI here.
+  api.runtime.sendMessage({ type: "markRead", id: mentions.threadByUrl.get(url), url }).catch(() => {});
+  renderMentions();
+  updateToolbarDot();
+}
+
+// One-line preview starting at the @-mention of the viewer (so you see the part
+// addressed to you), capped to ~16 words. Falls back to the text start.
+function mentionSnippet(text, login) {
+  if (!text) return "";
+  let s = text;
+  if (login) {
+    const i = s.toLowerCase().indexOf("@" + login.toLowerCase());
+    if (i > 0) s = s.slice(i);
+  }
+  const words = s.split(" ");
+  return words.length > 16 ? words.slice(0, 16).join(" ") + "…" : s;
+}
+
 function renderMentionRow(m) {
   const a = document.createElement("a");
   a.className = "pr notif";
   a.href = m.url;
   a.rel = "noopener";
+  // Open the item and scroll straight to where I'm @-mentioned (loading all
+  // comments if needed), and mark it read. ⌘/Ctrl opens in a new tab.
   a.addEventListener("click", (e) => {
-    if (e.metaKey || e.ctrlKey || e.button !== 0) return;
+    if (e.button !== 0) return; // middle-click etc. → browser default
     e.preventDefault();
-    openInCurrentTab(m.url);
+    markMentionRead(m.url);
+    openAndJump(m.url, e.metaKey || e.ctrlKey, "mention");
   });
 
   const title = document.createElement("div");
   title.className = "pr-title";
   if (mentions.unread.has(m.url)) {
-    const dot = document.createElement("span");
+    // The unread dot is a button: click it to mark read without opening.
+    const dot = document.createElement("button");
     dot.className = "notif-dot";
-    dot.title = "Unread";
+    dot.title = "Mark as read";
+    dot.setAttribute("aria-label", "Mark as read");
+    dot.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      markMentionRead(m.url);
+    });
     title.append(dot);
   }
   const text = document.createElement("span");
@@ -879,12 +917,22 @@ function renderMentionRow(m) {
   text.textContent = m.title;
   title.append(text);
 
+  const snippetText = mentionSnippet(m.text, dashboard?.login);
+  if (snippetText) {
+    const snippet = document.createElement("div");
+    snippet.className = "pr-snippet";
+    snippet.textContent = snippetText;
+    a.append(title, snippet);
+  } else {
+    a.append(title);
+  }
+
   const meta = document.createElement("div");
   meta.className = "pr-meta";
   const age = m.updatedAt ? ` · ${humanizeAge(Date.now() - new Date(m.updatedAt).getTime())}` : "";
   meta.textContent = `${m.repo}${age}`;
+  a.append(meta);
 
-  a.append(title, meta);
   return a;
 }
 

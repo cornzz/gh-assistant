@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV6"; // added PR headRefName (deployment branch) — invalidate old cache
+const CACHE_KEY = "dashboardCacheV8"; // mention preview text (anchored at @mention) — invalidate old cache
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -46,8 +46,8 @@ async function ghRest(path, { method = "GET" } = {}) {
 
   if (res.status === 401) throw new Error("BAD_TOKEN");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  // 202/204 (cancel, rerun) carry no JSON body.
-  if (res.status === 204 || res.status === 202) return null;
+  // No JSON body: 202/204 (cancel, rerun), 205 (mark notification read).
+  if (res.status === 204 || res.status === 202 || res.status === 205) return null;
   return res.json();
 }
 
@@ -193,13 +193,13 @@ export async function fetchDashboard() {
   // Run the dashboard query, the recent-mentions search and the unread-mentions
   // lookup concurrently. Both mention calls are best-effort: a missing scope or
   // search hiccup shouldn't blank the dashboard, so they degrade to empty.
-  const [data, mentions, unreadMentionUrls] = await Promise.all([
+  const [data, mentions, unreadMentions] = await Promise.all([
     gh(DASHBOARD_QUERY),
     fetchMentions().catch((e) => {
       if (e.message === "BAD_TOKEN") throw e;
       return { mentions: [], hasMore: false, cursor: null, error: e.message };
     }),
-    fetchUnreadMentionUrls().catch(() => []),
+    fetchUnreadMentions().catch(() => []),
   ]);
   const viewer = data.viewer.login;
 
@@ -211,14 +211,14 @@ export async function fetchDashboard() {
 
   const result = {
     login: viewer,
-    // The bell panel lists recent @-mentions (search); unreadMentionUrls flags
+    // The bell panel lists recent @-mentions (search); `unread` ({url,id}[]) flags
     // which are unread and drives the bell dot. cursor pages "load more".
     notifications: {
       mentions: mentions.mentions,
       hasMore: mentions.hasMore,
       cursor: mentions.cursor ?? null,
-      unreadUrls: unreadMentionUrls,
-      unreadCount: unreadMentionUrls.length,
+      unread: unreadMentions,
+      unreadCount: unreadMentions.length,
       error: mentions.error ?? null,
     },
     // "Created by me" and "Assigned to me" overlap heavily (and GitHub doesn't
@@ -286,18 +286,30 @@ function findDeployment(pr, rollup) {
 const MENTION_REASONS = new Set(["mention", "team_mention"]);
 export const MENTIONS_PAGE_SIZE = 4; // how many mentions per "load more" batch
 
+// Whitespace-collapsed text capped to `max` chars — enough for the popup to
+// find the @-mention and slice a one-line preview, without bloating the cache.
+function previewText(text, max = 400) {
+  return (text || "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
 // Recent issues/PRs that @-mention the viewer, newest activity first. This is
 // the reliable source for "my last mentions" — unlike the notifications inbox,
 // it isn't pruned and a mention isn't overwritten by later thread activity.
 // `after` is a GraphQL cursor for "load more"; null fetches the first page.
+// Each result carries `text` (latest comment, else the body) so the popup can
+// show a one-line preview anchored at the @-mention.
 export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
+  const fields = `
+    title url updatedAt repository { nameWithOwner }
+    bodyText
+    comments(last: 1) { nodes { bodyText } }`;
   const query = `
     query($q: String!, $first: Int!, $after: String) {
       search(query: $q, type: ISSUE, first: $first, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          ... on Issue        { title url updatedAt repository { nameWithOwner } }
-          ... on PullRequest  { title url updatedAt repository { nameWithOwner } }
+          ... on Issue        { ${fields} }
+          ... on PullRequest  { ${fields} }
         }
       }
     }`;
@@ -309,20 +321,50 @@ export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
       url: n.url,
       updatedAt: n.updatedAt,
       repo: n.repository?.nameWithOwner ?? "",
+      text: previewText(n.comments?.nodes?.[0]?.bodyText || n.bodyText),
     })),
     hasMore: s.pageInfo?.hasNextPage ?? false,
     cursor: s.pageInfo?.endCursor ?? null,
   };
 }
 
-// Web URLs of issues/PRs with an *unread* @-mention notification. Used to flag
-// which mentions are unread (per-row dot + bell dot). GitHub marks the thread
-// read once you view the item, so these clear on the next sync after you open.
-export async function fetchUnreadMentionUrls() {
+// Issues/PRs with an *unread* @-mention notification, as { url, id } (id is the
+// notification thread id, needed to mark it read). Used to flag which mentions
+// are unread (per-row dot + bell dot).
+export async function fetchUnreadMentions() {
   const threads = await ghRest("/notifications?per_page=50"); // default = unread only
   return (threads ?? [])
     .filter((t) => MENTION_REASONS.has(t.reason))
-    .map((t) => notificationHtmlUrl(t));
+    .map((t) => ({ url: notificationHtmlUrl(t), id: t.id }));
+}
+
+// Mark a notification thread read on GitHub. Needs the `notifications` scope.
+async function markThreadRead(id) {
+  await ghRest(`/notifications/threads/${id}`, { method: "PATCH" });
+}
+
+// Clear a mention's unread state: drop it from the cached unread list (so the
+// popup reflects it immediately, even before the next sync) and mark the thread
+// read on GitHub. The API call is best-effort (no-op without the scope); if it
+// fails, the next background sync re-adds the mention.
+export async function clearMentionUnread(id, url) {
+  const cache = await readDashboardCache();
+  const list = cache?.notifications?.unread;
+  if (Array.isArray(list)) {
+    const next = list.filter((u) => u.url !== url);
+    if (next.length !== list.length) {
+      cache.notifications.unread = next;
+      cache.notifications.unreadCount = next.length;
+      await writeDashboardCache(cache);
+    }
+  }
+  if (id) {
+    try {
+      await markThreadRead(id);
+    } catch {
+      /* missing scope or transient — optimistic cache update stands */
+    }
+  }
 }
 
 // Flatten every PR/issue node in a dashboard payload into one list. Shared by

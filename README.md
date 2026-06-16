@@ -17,7 +17,7 @@ on any PR. No backend; it talks to the GitHub API with a personal access token.
 **Background sync & notifications**
 - A background alarm re-fetches the dashboard on a chosen interval and lights a blue dot on the toolbar icon when something changed (a new/updated PR or issue, or an unread mention).
 - A slider in the ⋯ menu sets that refresh interval (1m / 5m / 15m / 30m / 1h).
-- The bell dropdown lists your most recent @-mentions (4 at a time, with "Load more"), with an unread dot on the button and on unread rows.
+- The bell dropdown lists your most recent @-mentions (4 at a time, with "Load more"), each with a one-line preview, an unread dot on the button and on unread rows; clicking a mention opens the item and scrolls straight to where you were mentioned and marks it read, or click the dot to mark it read without opening.
 
 **Staying on top of changes**
 - A blue dot marks any PR/issue updated since you last opened it; click the dot to dismiss it without opening the item.
