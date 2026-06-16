@@ -7,10 +7,31 @@ import { getRefreshMin, REFRESH_KEY } from "./settings.js";
 const api = globalThis.browser ?? globalThis.chrome;
 
 const DEFAULT_ICON = { 48: "icon-48.png", 96: "icon-96.png" };
-const SPINNER_FRAMES = [
-  "spin-0.png", "spin-1.png", "spin-2.png", "spin-3.png",
-  "spin-4.png", "spin-5.png", "spin-6.png", "spin-7.png",
-];
+// The loading spinner, drawn on an offscreen canvas at the angle given: a ~270°
+// amber arc with rounded ends on the dark rounded-square icon background (same
+// look as the old spin-*.png frames, but renderable at any rotation).
+function spinnerIconData(angle) {
+  const out = {};
+  for (const size of [48, 96]) {
+    const k = size / 96; // artwork is designed in a 96px box, then scaled
+    const canvas = new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#24292f";
+    ctx.beginPath();
+    ctx.roundRect(0, 0, size, size, 20 * k);
+    ctx.fill();
+    ctx.translate(size / 2, size / 2);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.lineWidth = 9 * k;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#d29922";
+    ctx.arc(0, 0, 26 * k, -Math.PI / 2, Math.PI); // 3/4 turn
+    ctx.stroke();
+    out[size] = ctx.getImageData(0, 0, size, size);
+  }
+  return out;
+}
 
 // ---- messages from the popup ----
 api.runtime.onMessage.addListener((msg) => {
@@ -87,12 +108,15 @@ function waitForComplete(tabId, timeoutMs = 20000) {
 // comment. The toolbar icon spins until the injected promise resolves (i.e.
 // loading + scrolling finished), so it keeps spinning after the popup closes.
 async function spinAndJump(tabId, target = "mine") {
-  let frame = 0;
-  api.action.setIcon({ tabId, path: SPINNER_FRAMES[0] });
+  // Render the spinner on an offscreen canvas and rotate by a small angle each
+  // tick, instead of cycling 8 pre-rendered PNGs. Many small steps read as a
+  // smooth spin rather than a chunky 45°-per-frame jump.
+  let angle = 0;
+  api.action.setIcon({ tabId, imageData: spinnerIconData(angle) });
   const timer = setInterval(() => {
-    frame = (frame + 1) % SPINNER_FRAMES.length;
-    api.action.setIcon({ tabId, path: SPINNER_FRAMES[frame] });
-  }, 120);
+    angle += Math.PI / 7.5; // 24° per tick
+    api.action.setIcon({ tabId, imageData: spinnerIconData(angle) });
+  }, 60);
 
   // Page may use a different account than the API token; pass the token's login
   // as a fallback in case the page has no user-login meta.
@@ -121,10 +145,13 @@ async function spinAndJump(tabId, target = "mine") {
 function loadAndScrollToMine(fallbackLogin) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   return (async () => {
-    // 1. Expand all paginated content (guard against a runaway loop).
+    // 1. Expand all paginated content (guard against a runaway loop). Scroll to
+    // each "Load more" button as we click it so there's visible progress —
+    // loading a long thread can otherwise sit silently for many seconds.
     for (let i = 0; i < 100; i++) {
       const btn = document.querySelector(".ajax-pagination-btn");
       if (!btn) break;
+      btn.scrollIntoView({ behavior: "smooth", block: "center" });
       btn.click();
       await sleep(1000);
     }
@@ -162,10 +189,13 @@ function loadAndScrollToMine(fallbackLogin) {
 function loadAndScrollToMention(fallbackLogin) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   return (async () => {
-    // 1. Expand all paginated content so the mention is on the page.
+    // 1. Expand all paginated content so the mention is on the page. Scroll to
+    // each "Load more" button as we click it so there's visible progress —
+    // loading a long thread can otherwise sit silently for many seconds.
     for (let i = 0; i < 100; i++) {
       const btn = document.querySelector(".ajax-pagination-btn");
       if (!btn) break;
+      btn.scrollIntoView({ behavior: "smooth", block: "center" });
       btn.click();
       await sleep(1000);
     }
