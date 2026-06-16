@@ -1010,7 +1010,7 @@ function renderCategory(cat, type = "pr") {
 function ageBadge(iso) {
   const ms = Date.now() - new Date(iso).getTime();
   const days = ms / 86_400_000;
-  const level = days < 1 ? "fresh" : days < 3 ? "ok" : days < 7 ? "warn" : "stale";
+  const level = days < 1 ? "fresh" : days < 2 ? "ok" : days < 4 ? "warn" : "stale";
 
   const badge = document.createElement("span");
   badge.className = `age ${level}`;
