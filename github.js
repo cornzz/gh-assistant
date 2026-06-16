@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV9"; // unread entries now carry updatedAt — invalidate old cache
+const CACHE_KEY = "dashboardCacheV11"; // nodes now carry assignee logins — invalidate old cache
 const READ_KEY = "readMentions"; // { [url]: updatedAtMs } — mentions marked read locally
 
 export async function gh(query, variables = {}) {
@@ -64,6 +64,8 @@ const PR_FIELDS = `
       isDraft
       updatedAt
       headRefName
+      comments { totalCount }
+      assignees(first: 10) { nodes { login } }
       repository { nameWithOwner }
       author { login avatarUrl }
       reviewDecision
@@ -119,6 +121,8 @@ const ISSUE_FIELDS = `
       number
       url
       updatedAt
+      comments { totalCount }
+      assignees(first: 10) { nodes { login } }
       repository { nameWithOwner }
       author { login avatarUrl }
     }
@@ -240,6 +244,13 @@ export async function fetchDashboard() {
   // and the (deeply nested) raw shape isn't what we cache.
   for (const cat of result.prs)
     for (const pr of (cat.data.nodes ?? []).filter(Boolean)) attachCiAndDeploy(pr);
+
+  // Flatten the comment count + assignee logins (PRs and issues) so the "what
+  // changed" fingerprint can diff them without digging into the GraphQL shape.
+  for (const it of dashboardItems(result)) {
+    it.commentCount = it.comments?.totalCount ?? null;
+    it.assigneeLogins = (it.assignees?.nodes ?? []).filter(Boolean).map((n) => n.login);
+  }
 
   await writeDashboardCache(result);
   return result;

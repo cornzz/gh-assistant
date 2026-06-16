@@ -20,7 +20,7 @@ on any PR. No backend; it talks to the GitHub API with a personal access token.
 - The bell dropdown lists your most recent @-mentions (4 at a time, with "Load more"), each with a one-line preview, an unread dot on the button and on unread rows; clicking a mention opens the item and scrolls straight to where you were mentioned and marks it read, or click the dot to mark it read without opening.
 
 **Staying on top of changes**
-- A blue dot marks any PR/issue updated since you last opened it; click the dot to dismiss it without opening the item.
+- A blue dot marks any PR/issue updated since you last opened it, and the row spells out *what* changed — new comments, assigned/unassigned, CI flipped, a review came in, new commits, draft↔ready (in the meta line and the dot's tooltip); click the dot to dismiss it without opening the item.
 - An "Unread only" toggle filters the list down to just those changed items.
 
 **Per-row info & actions**

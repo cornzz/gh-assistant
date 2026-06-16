@@ -13,7 +13,7 @@ import {
   rerunPipeline,
 } from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
-import { getSeenState, saveSeenState, isUpdated, emptySeen } from "./seen.js";
+import { getSeenState, saveSeenState, isUpdated, emptySeen, fingerprint, changeSummary } from "./seen.js";
 import { getRefreshMin, setRefreshMin, REFRESH_OPTIONS } from "./settings.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -582,27 +582,34 @@ function nodeByUrl(url) {
 function ensureSeeded(data) {
   if (seenState.initialized) return;
   for (const item of dashboardItems(data))
-    if (item.url && item.updatedAt) seenState.seen[item.url] = item.updatedAt;
+    if (item.url && item.updatedAt) seenState.seen[item.url] = fingerprint(item);
   seenState.initialized = true;
   saveSeenState(seenState).catch(() => {}); // persist for the next open
 }
 
-// Mark an item as seen at its current updatedAt — i.e. the user just opened it.
+// Mark an item seen — record its current fingerprint, so later syncs can tell
+// what changed relative to this acknowledgement. Called when the user opens it
+// or dismisses its dot.
 function markSeenByUrl(url) {
-  const updatedAt = nodeByUrl(url)?.updatedAt;
-  if (!updatedAt || seenState.seen[url] === updatedAt) return;
-  seenState.seen[url] = updatedAt;
+  const node = nodeByUrl(url);
+  if (!node?.updatedAt) return;
+  const prev = seenState.seen[url];
+  const prevUpdated = typeof prev === "string" ? prev : prev?.updatedAt;
+  if (prevUpdated === node.updatedAt) return; // already current — nothing to write
+  seenState.seen[url] = fingerprint(node);
   seenState.initialized = true;
   saveSeenState(seenState).catch(() => {});
 }
 
 // Small leading dot marking an item updated since the user last opened it.
 // Clicking the dot acknowledges the change (marks it seen) without opening the
-// item, so a glance is enough to clear it.
-function updatedDot(url) {
+// item, so a glance is enough to clear it. `reasons` (from changeSummary) feed
+// the tooltip so hovering says what changed.
+function updatedDot(url, reasons) {
   const dot = document.createElement("button");
   dot.className = "updated-dot";
-  dot.title = "Updated since you last opened it — click to dismiss";
+  const what = reasons?.length ? reasons.join(" · ") : "updated";
+  dot.title = `${what} since you last looked — click to dismiss`;
   dot.setAttribute("aria-label", "Dismiss update");
   dot.addEventListener("click", (e) => {
     e.preventDefault();
@@ -611,6 +618,16 @@ function updatedDot(url) {
     applyFilter(); // re-render so the dot disappears and the icon dot updates
   });
   return dot;
+}
+
+// At-a-glance "what changed" suffix for the meta line (e.g. "· 2 new comments"),
+// accent-coloured so it stands out without needing a hover.
+function changeNote(reasons) {
+  if (!reasons?.length) return null;
+  const span = document.createElement("span");
+  span.className = "change-note";
+  span.textContent = ` · ${reasons.join(" · ")}`;
+  return span;
 }
 
 // Recompute and mirror the toolbar icon's blue dot: on when any PR/issue
@@ -764,7 +781,8 @@ function renderPinnedRow(p) {
   // Live dashboard node (if this pin also appears there) carries state + CI +
   // deployment + updatedAt; the pin itself stores none, so fall back to it.
   const live = liveNodeFor(p);
-  if (live && isUpdated(seenState, live)) title.append(updatedDot(p.url));
+  const reasons = live && isUpdated(seenState, live) ? changeSummary(seenState, live, dashboard?.login) : null;
+  if (reasons) title.append(updatedDot(p.url, reasons));
   // pinStates carries the authoritative open/merged/closed state (the dashboard
   // is open-only, so `live` and `p` can only ever look "open").
   title.append(stateBadge(pinStates[p.url] ?? live ?? p, p.type));
@@ -781,7 +799,7 @@ function renderPinnedRow(p) {
   unpin.className = "unpin";
   unpin.title = "Unpin";
   unpin.setAttribute("aria-label", "Unpin");
-  unpin.textContent = "×";
+  unpin.innerHTML = SVG.close;
   unpin.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -791,7 +809,8 @@ function renderPinnedRow(p) {
 
   const meta = document.createElement("div");
   meta.className = "pr-meta";
-  meta.textContent = `${p.owner}/${p.repo} #${p.number}`;
+  meta.append(`${p.owner}/${p.repo} #${p.number}`);
+  if (reasons) meta.append(changeNote(reasons));
 
   a.append(title, meta);
   // Right-click offers unpin on every pinned row; a live node (open PRs you're
@@ -1046,6 +1065,9 @@ const SVG = {
   // dot-fill (pending)
   dot:
     '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M8 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>',
+  // x (plain close, for unpin)
+  close:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l3.22 3.22a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-3.22 3.22a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"/></svg>',
   // link-external (deployment)
   external:
     '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.854-1h4.146a.25.25 0 0 1 .25.25v4.146a.25.25 0 0 1-.427.177L13.03 4.03 9.28 7.78a.751.751 0 0 1-1.06-1.06l3.75-3.75-1.543-1.543A.25.25 0 0 1 10.604 1Z"/></svg>',
@@ -1193,9 +1215,12 @@ function renderPr(pr, type = "pr") {
     openInCurrentTab(pr.url);
   });
 
+  const updated = isUpdated(seenState, pr);
+  const reasons = updated ? changeSummary(seenState, pr, dashboard?.login) : null;
+
   const title = document.createElement("div");
   title.className = "pr-title";
-  if (isUpdated(seenState, pr)) title.append(updatedDot(pr.url));
+  if (updated) title.append(updatedDot(pr.url, reasons));
   title.append(stateBadge(pr, type));
   const text = document.createElement("span");
   text.className = "pr-title-text";
@@ -1211,6 +1236,7 @@ function renderPr(pr, type = "pr") {
   meta.className = "pr-meta";
   const decision = pr.reviewDecision ? ` · ${DECISION_LABEL[pr.reviewDecision] ?? ""}` : "";
   meta.append(`${pr.repository.nameWithOwner} #${pr.number} · @${pr.author?.login ?? "?"}${decision}`);
+  if (reasons) meta.append(changeNote(reasons));
 
   a.append(title, meta);
   // Right-click → pin/unpin on every row; PR rows also get draft/pipeline actions.

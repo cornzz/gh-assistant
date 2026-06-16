@@ -170,16 +170,19 @@ header {
 .unread-toggle[aria-pressed="true"] .unread-toggle-dot { background: #fff; }
 .unread-toggle[hidden] { display: none; }
 
-/* Unpin "×" on pinned rows. */
+/* Unpin "×" on pinned rows. Same icon-button treatment as .jump/.files so it
+   sits vertically centred with the other row icons (a text glyph baseline-aligns
+   lower). */
 .unpin {
   flex: none;
+  display: inline-flex;
+  align-items: center;
   border: none;
   background: none;
   padding: 0 2px;
-  font-size: 15px;
-  line-height: 1;
   color: var(--muted);
 }
+.unpin svg { display: block; }
 .unpin:hover { color: #d1242f; border-color: transparent; background: none; }
 
 /* In-row "open & jump to my last comment" button. */
@@ -314,6 +317,8 @@ header {
   white-space: nowrap;
 }
 .pr-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
+/* "what changed since you last looked" suffix on the meta line. */
+.change-note { color: var(--accent); }
 
 /* Review-age badge — color shifts older → redder. */
 .age {
