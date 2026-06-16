@@ -19,7 +19,7 @@ api.runtime.onMessage.addListener((msg) => {
   } else if (msg?.type === "setDot") {
     // The popup just recomputed the unread state (e.g. you dismissed a dot) —
     // mirror it on the icon instantly instead of waiting for the next sync.
-    setBadgeDot(!!msg.on);
+    setIconDot(!!msg.on);
   } else if (msg?.type === "markRead" && msg.id) {
     // Update the cached unread list + clear the thread on GitHub, then refresh
     // the icon dot. Runs in the background so it survives the popup closing
@@ -111,7 +111,7 @@ async function spinAndJump(tabId, target = "mine") {
     // e.g. the active tab isn't an injectable page — just restore the icon.
   } finally {
     clearInterval(timer);
-    api.action.setIcon({ tabId, path: DEFAULT_ICON });
+    await restoreIcon(tabId);
   }
 }
 
@@ -203,15 +203,66 @@ function loadAndScrollToMention(fallbackLogin) {
 // setInterval — drives the poll.
 const SYNC_ALARM = "syncDashboard";
 
-async function setBadgeDot(on) {
-  await api.action.setBadgeText({ text: on ? "●" : "" });
-  if (!on) return;
-  // The "●" glyph otherwise renders in the default (dark) text colour on a
-  // coloured pill — looking like a black dot. Make the badge background
-  // transparent and colour the glyph itself blue so it reads as a clean dot.
-  await api.action.setBadgeBackgroundColor({ color: [0, 0, 0, 0] });
-  await api.action.setBadgeTextColor?.({ color: "#2f81f7" });
+// The "unread" indicator is a blue dot composited into the toolbar icon itself
+// (via an offscreen canvas), not a text badge. A text badge always renders a
+// rounded-rectangle pill — with a faint shadow even on a transparent background
+// — which reads as a weird box under the dot; drawing onto the icon avoids it.
+let dotOn = false;
+let dotIconData = null; // { 48: ImageData, 96: ImageData }, built once and cached
+const overriddenTabs = new Set(); // tabs given a per-tab icon by the jump spinner
+
+// Build the dotted icon for each size once, then reuse it.
+async function buildDotIcon() {
+  if (dotIconData) return dotIconData;
+  const out = {};
+  for (const size of [48, 96]) {
+    const blob = await (await fetch(api.runtime.getURL(`icon-${size}.png`))).blob();
+    const bmp = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext("2d");
+    // Shrink the artwork slightly (down + left) to free a top-right corner, then
+    // hug the dot to the very corner so it reads as poking out above/beside the
+    // icon rather than sitting inside it. (The canvas is fixed-size, so the dot
+    // can't actually extend past the edge — making room is the only way.)
+    const pad = size * 0.14;
+    ctx.drawImage(bmp, 0, pad, size - pad, size - pad);
+    // Top-right dot with a white halo, so it stays legible on any toolbar colour.
+    const r = size * 0.22;
+    const cx = size - r;
+    const cy = r;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+    ctx.fillStyle = "#ffffff"; ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, r - size * 0.05, 0, 2 * Math.PI);
+    ctx.fillStyle = "#2f81f7"; ctx.fill();
+    out[size] = ctx.getImageData(0, 0, size, size);
+  }
+  dotIconData = out;
+  return out;
 }
+
+// Switch the toolbar icon to the dotted or plain variant (globally). Tabs the
+// jump spinner gave a per-tab icon are updated too — a per-tab icon shadows the
+// global one, so otherwise they'd keep showing the stale icon until their next
+// jump.
+async function setIconDot(on) {
+  dotOn = on;
+  const dotted = on ? await buildDotIcon() : null;
+  if (on) api.action.setIcon({ imageData: dotted });
+  else api.action.setIcon({ path: DEFAULT_ICON });
+  for (const tabId of overriddenTabs) {
+    if (on) api.action.setIcon({ tabId, imageData: dotted });
+    else api.action.setIcon({ tabId, path: DEFAULT_ICON });
+  }
+}
+
+// Restore a tab's icon once its spinner stops, to the current dot state.
+async function restoreIcon(tabId) {
+  overriddenTabs.add(tabId);
+  if (dotOn) api.action.setIcon({ tabId, imageData: await buildDotIcon() });
+  else api.action.setIcon({ tabId, path: DEFAULT_ICON });
+}
+
+api.tabs.onRemoved?.addListener((tabId) => overriddenTabs.delete(tabId));
 
 // Light the dot when something changed since you last looked (a new/updated PR
 // or issue) or there's an unread mention. Only flag dashboard changes once a
@@ -221,7 +272,7 @@ async function updateBadge(data) {
   const changed =
     seen.initialized && dashboardItems(data).some((it) => isUpdated(seen, it));
   const unreadMention = (data?.notifications?.unreadCount ?? 0) > 0;
-  await setBadgeDot(changed || unreadMention);
+  await setIconDot(changed || unreadMention);
 }
 
 // Recompute the dot from the cached dashboard (after a mark-read, no refetch).
@@ -232,7 +283,7 @@ async function refreshBadgeFromCache() {
 
 async function syncDashboard() {
   if (!(await getToken())) {
-    await setBadgeDot(false);
+    await setIconDot(false);
     return;
   }
   try {
@@ -241,7 +292,7 @@ async function syncDashboard() {
   } catch (e) {
     if (e.message === "BAD_TOKEN") {
       await clearDashboardCache();
-      await setBadgeDot(false);
+      await setIconDot(false);
     }
     // transient/offline error — leave the dot as-is
   }
@@ -271,4 +322,5 @@ api.storage.onChanged.addListener((changes, area) => {
 // first alarm; otherwise the persisted alarm handles the periodic refresh.
 api.runtime.onStartup?.addListener(() => { ensureAlarm(); syncDashboard(); });
 api.runtime.onInstalled?.addListener(() => { ensureAlarm(); syncDashboard(); });
+api.action.setBadgeText?.({ text: "" }); // clear any leftover badge from the old text-badge dot
 ensureAlarm();

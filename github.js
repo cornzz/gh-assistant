@@ -6,7 +6,8 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV8"; // mention preview text (anchored at @mention) — invalidate old cache
+const CACHE_KEY = "dashboardCacheV9"; // unread entries now carry updatedAt — invalidate old cache
+const READ_KEY = "readMentions"; // { [url]: updatedAtMs } — mentions marked read locally
 
 export async function gh(query, variables = {}) {
   const token = await getToken();
@@ -328,14 +329,45 @@ export async function fetchMentions(after = null, first = MENTIONS_PAGE_SIZE) {
   };
 }
 
-// Issues/PRs with an *unread* @-mention notification, as { url, id } (id is the
-// notification thread id, needed to mark it read). Used to flag which mentions
-// are unread (per-row dot + bell dot).
+// Mentions we marked read locally, as { [url]: updatedAtMs }. Persisted so a
+// mark-read survives the next refetch even when GitHub's unread list lags or the
+// PATCH was a no-op (missing `notifications` scope). The stored timestamp is the
+// thread's `updated_at` at read time, so later activity (a strictly newer
+// `updated_at`) re-surfaces the mention as unread.
+async function getReadMentions() {
+  const { [READ_KEY]: m } = await api.storage.local.get(READ_KEY);
+  return m && typeof m === "object" ? m : {};
+}
+
+async function setReadMentions(map) {
+  await api.storage.local.set({ [READ_KEY]: map });
+}
+
+// Issues/PRs with an *unread* @-mention notification, as { url, id, updatedAt }
+// (id is the notification thread id, needed to mark it read). Used to flag which
+// mentions are unread (per-row dot + bell dot). Mentions we marked read locally
+// are filtered out unless the thread has since been updated.
 export async function fetchUnreadMentions() {
   const threads = await ghRest("/notifications?per_page=50"); // default = unread only
-  return (threads ?? [])
-    .filter((t) => MENTION_REASONS.has(t.reason))
-    .map((t) => ({ url: notificationHtmlUrl(t), id: t.id }));
+  const mentionThreads = (threads ?? []).filter((t) => MENTION_REASONS.has(t.reason));
+  const read = await getReadMentions();
+
+  const unread = mentionThreads
+    .filter((t) => {
+      const readAt = read[notificationHtmlUrl(t)];
+      return readAt == null || new Date(t.updated_at).getTime() > readAt;
+    })
+    .map((t) => ({ url: notificationHtmlUrl(t), id: t.id, updatedAt: t.updated_at }));
+
+  // Forget read-markers GitHub no longer lists as unread (it agrees they're read
+  // now) so the map can't grow unbounded; keep those still unread on GitHub so
+  // suppression holds across refetches.
+  const stillUnread = new Set(mentionThreads.map(notificationHtmlUrl));
+  const pruned = {};
+  for (const [url, ts] of Object.entries(read)) if (stillUnread.has(url)) pruned[url] = ts;
+  await setReadMentions(pruned);
+
+  return unread;
 }
 
 // Mark a notification thread read on GitHub. Needs the `notifications` scope.
@@ -344,13 +376,15 @@ async function markThreadRead(id) {
 }
 
 // Clear a mention's unread state: drop it from the cached unread list (so the
-// popup reflects it immediately, even before the next sync) and mark the thread
-// read on GitHub. The API call is best-effort (no-op without the scope); if it
-// fails, the next background sync re-adds the mention.
+// popup reflects it immediately), record a local read-marker (so it survives the
+// next refetch even if GitHub's unread list lags), and mark the thread read on
+// GitHub (best-effort; no-op without the scope).
 export async function clearMentionUnread(id, url) {
   const cache = await readDashboardCache();
   const list = cache?.notifications?.unread;
+  let updatedAt = null;
   if (Array.isArray(list)) {
+    updatedAt = list.find((u) => u.url === url)?.updatedAt ?? null;
     const next = list.filter((u) => u.url !== url);
     if (next.length !== list.length) {
       cache.notifications.unread = next;
@@ -358,11 +392,17 @@ export async function clearMentionUnread(id, url) {
       await writeDashboardCache(cache);
     }
   }
+
+  // Remember we read this so refetches keep it read until newer activity arrives.
+  const read = await getReadMentions();
+  read[url] = updatedAt ? new Date(updatedAt).getTime() : Date.now();
+  await setReadMentions(read);
+
   if (id) {
     try {
       await markThreadRead(id);
     } catch {
-      /* missing scope or transient — optimistic cache update stands */
+      /* missing scope or transient — local read-marker stands */
     }
   }
 }
