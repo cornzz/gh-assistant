@@ -341,11 +341,11 @@ header {
   align-items: center;
   border: none;
   background: none;
-  padding: 0 1px;
+  padding: 0;
 }
 .checks svg { display: block; }
 .checks:hover { border-color: transparent; background: none; opacity: 0.75; }
-.checks.success { color: #2da44e; }
+.checks.success { color: #1a7f37; }
 .checks.failure { color: #e5534b; }
 .checks.pending { color: #bf8700; }
 
