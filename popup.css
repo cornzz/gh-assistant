@@ -375,6 +375,28 @@ header {
 .deploy svg { display: block; }
 .deploy:hover { color: var(--accent); border-color: transparent; background: none; }
 
+/* Linked-PR icon button on issue rows — colored by the PR's state. */
+.linked-pr {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--muted);
+}
+.linked-pr svg { display: block; }
+.linked-pr:hover { opacity: 0.75; }
+.linked-pr.open   { color: #1a7f37; }
+.linked-pr.draft  { color: var(--muted); }
+.linked-pr.merged { color: #8250df; }
+.linked-pr.closed { color: #cf222e; }
+@media (prefers-color-scheme: dark) {
+  .linked-pr.open   { color: #3fb950; }
+  .linked-pr.merged { color: #a371f7; }
+  .linked-pr.closed { color: #f85149; }
+}
+
 /* Leading PR-state icon (open / draft / merged / closed), GitHub colors. */
 .pr-state {
   flex: none;

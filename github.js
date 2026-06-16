@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV11"; // nodes now carry assignee logins — invalidate old cache
+const CACHE_KEY = "dashboardCacheV13"; // issue nodes now carry a linked PR — invalidate old cache
 const READ_KEY = "readMentions"; // { [url]: updatedAtMs } — mentions marked read locally
 
 export async function gh(query, variables = {}) {
@@ -125,6 +125,9 @@ const ISSUE_FIELDS = `
       assignees(first: 10) { nodes { login } }
       repository { nameWithOwner }
       author { login avatarUrl }
+      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
+        nodes { url number state isDraft }
+      }
     }
   }
 `;
@@ -250,10 +253,21 @@ export async function fetchDashboard() {
   for (const it of dashboardItems(result)) {
     it.commentCount = it.comments?.totalCount ?? null;
     it.assigneeLogins = (it.assignees?.nodes ?? []).filter(Boolean).map((n) => n.login);
+    it.linkedPr = pickLinkedPr(it);
   }
 
   await writeDashboardCache(result);
   return result;
+}
+
+// The PR linked to an issue (one that would close it), as { url, state, isDraft }
+// or null. Prefer a still-open PR over a merged/closed one when several exist.
+function pickLinkedPr(issue) {
+  const prs = (issue.closedByPullRequestsReferences?.nodes ?? []).filter(Boolean);
+  if (!prs.length) return null;
+  const open = prs.find((p) => p.state === "OPEN");
+  const pr = open ?? prs[0];
+  return { url: pr.url, number: pr.number, state: pr.state, isDraft: pr.isDraft };
 }
 
 // pr.checks = StatusState ("SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED")

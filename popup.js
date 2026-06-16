@@ -1185,6 +1185,23 @@ function filesButton(prUrl) {
   return btn;
 }
 
+// Small icon button to the PR linked to an issue (one that would close it).
+// The icon reflects the PR's state (open / draft / merged / closed).
+function linkedPrButton(linked) {
+  const s = STATE.pr[stateKey(linked, "pr")] ?? STATE.pr.OPEN;
+  const btn = document.createElement("button");
+  btn.className = `linked-pr ${s.level}`;
+  btn.innerHTML = s.icon;
+  btn.title = `${s.label} #${linked.number} — view`;
+  btn.setAttribute("aria-label", `${s.label} #${linked.number}`);
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openExternal(linked.url, e.metaKey || e.ctrlKey);
+  });
+  return btn;
+}
+
 // Small external-link icon button to a PR's deployed environment.
 function deployButton(dep) {
   const btn = document.createElement("button");
@@ -1229,6 +1246,7 @@ function renderPr(pr, type = "pr") {
   if (pr.requestedAt) title.append(ageBadge(pr.requestedAt));
   if (pr.checks) title.append(checksBadge(pr.checks, pr.url));
   if (type === "pr") title.append(filesButton(pr.url));
+  if (type === "issue" && pr.linkedPr) title.append(linkedPrButton(pr.linkedPr));
   title.append(jumpButton(pr.url));
   if (pr.deployment) title.append(deployButton(pr.deployment));
 
