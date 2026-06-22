@@ -5,6 +5,11 @@ PRs and issues you need to review, are assigned, created, or are mentioned in â€
 plus quick actions and a one-click "load all comments and jump to my last one"
 on any PR. No backend; it talks to the GitHub API with a personal access token.
 
+<p align="center">
+  <img src="images/screenshot_1.png" width="30%" alt="Pull requests view with the repository menu and a row's right-click actions open" />
+  <img src="images/screenshot_2.png" width="30%" alt="Issues view listing issues created or assigned to you" />
+</p>
+
 ## Features
 
 **Dashboard**
