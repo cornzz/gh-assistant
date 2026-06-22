@@ -365,7 +365,8 @@ function pinAction(node, pin) {
 }
 
 // Build the right-click action list for a PR/issue row: pin/unpin first, then —
-// for open PRs we have a node id / head commit for — draft and pipeline actions.
+// for PRs — copy branch name, and for the ones we have a node id / head commit
+// for, draft and pipeline actions.
 function prMenuActions(node, pin) {
   const actions = [];
 
@@ -374,6 +375,14 @@ function prMenuActions(node, pin) {
 
   if (!node) return actions;
   const { owner, repo } = ownerRepoOf(node, pin);
+
+  if (node.headRefName) {
+    actions.push({
+      label: "Copy branch name",
+      reload: false,
+      run: () => navigator.clipboard.writeText(node.headRefName),
+    });
+  }
 
   if (node.id) {
     const draft = !!node.isDraft;
