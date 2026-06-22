@@ -26,7 +26,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "gh-load-more@stadtlandnetz.de",
+      "id": "gh-assistant@stadtlandnetz.de",
       "data_collection_permissions": {
         "required": ["none"]
       }
