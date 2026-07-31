@@ -170,6 +170,32 @@ header {
 .unread-toggle[aria-pressed="true"] .unread-toggle-dot { background: #fff; }
 .unread-toggle[hidden] { display: none; }
 
+/* "Mark all read" — a quiet text action, used twice: at the right end of the
+   tabs row (clears this tab's change dots) and in the mentions panel heading
+   (clears every unread mention). */
+.mark-all {
+  align-self: center;
+  margin-bottom: 3px;
+  padding: 3px 7px;
+  border: none;
+  background: none;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--muted);
+}
+.mark-all:hover { color: var(--accent); background: var(--card); border-color: transparent; }
+.mark-all[hidden] { display: none; }
+
+/* Category heading with a trailing action (the mentions panel's "mark all read").
+   Flex collapses the whitespace between the label and the count, so space the
+   count explicitly. */
+h2.with-action { display: flex; align-items: center; }
+h2.with-action .count { margin-left: 4px; }
+h2.with-action .mark-all { margin-left: auto; margin-bottom: 0; }
+
 /* Unpin "×" on pinned rows. Same icon-button treatment as .jump/.files so it
    sits vertically centred with the other row icons (a text glyph baseline-aligns
    lower). */

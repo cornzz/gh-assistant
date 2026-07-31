@@ -13,7 +13,7 @@ import {
   rerunPipeline,
 } from "./github.js";
 import { getPins, addPin, removePin, pinKey, parseGithubItem } from "./pins.js";
-import { getSeenState, saveSeenState, isUpdated, emptySeen, fingerprint, changeSummary } from "./seen.js";
+import { getSeenState, saveSeenState, isUpdated, emptySeen, fingerprint, seenAt, changeSummary } from "./seen.js";
 import { getRefreshMin, setRefreshMin, REFRESH_OPTIONS } from "./settings.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -101,6 +101,12 @@ function reflectUnreadToggle() {
   // an empty "unread-only" view once the last item is read).
   btn.hidden = !hasUnread && !unreadOnly;
   btn.setAttribute("aria-pressed", String(unreadOnly));
+
+  // "Mark all read" is scoped to the active tab, so it follows that tab's dots
+  // rather than the dashboard-wide flag above.
+  const unreadHere =
+    seenState.initialized && visibleTabItems().some((it) => isUpdated(seenState, it));
+  $("mark-tab-read").hidden = !unreadHere;
 }
 
 $("unread-toggle").addEventListener("click", async () => {
@@ -600,19 +606,46 @@ function ensureSeeded(data) {
   saveSeenState(seenState).catch(() => {}); // persist for the next open
 }
 
-// Mark an item seen — record its current fingerprint, so later syncs can tell
-// what changed relative to this acknowledgement. Called when the user opens it
-// or dismisses its dot.
-function markSeenByUrl(url) {
+// Record an item's current fingerprint in memory, so later syncs can tell what
+// changed relative to this acknowledgement. Returns true when something actually
+// moved, so a batch can skip the write when nothing did.
+function recordSeen(url) {
   const node = nodeByUrl(url);
-  if (!node?.updatedAt) return;
+  if (!node?.updatedAt) return false;
   const prev = seenState.seen[url];
   const prevUpdated = typeof prev === "string" ? prev : prev?.updatedAt;
-  if (prevUpdated === node.updatedAt) return; // already current — nothing to write
+  if (prevUpdated === seenAt(node)) return false; // already current — same watermark
   seenState.seen[url] = fingerprint(node);
   seenState.initialized = true;
-  saveSeenState(seenState).catch(() => {});
+  return true;
 }
+
+// Mark one item seen. Called when the user opens it or dismisses its dot.
+function markSeenByUrl(url) {
+  if (recordSeen(url)) saveSeenState(seenState).catch(() => {});
+}
+
+// Every item the active tab is currently showing, pinned rows included (those
+// render live dashboard nodes, so they're already in here). Scoped by the repo
+// and quick filters so "mark all read" can only ever clear what you can see.
+function visibleTabItems() {
+  const cats = (activeTab === "prs" ? dashboard?.prs : dashboard?.issues) ?? [];
+  let items = cats.flatMap((c) => (c.data?.nodes ?? []).filter(Boolean));
+  if (repoFilter) items = items.filter((i) => i.repository?.nameWithOwner === repoFilter);
+  if (searchQuery) items = items.filter(matchesSearch);
+  return items;
+}
+
+// "Mark all read" on the tabs row: acknowledge every change dot the tab is
+// showing, in one storage write.
+function markTabRead() {
+  let wrote = false;
+  for (const item of visibleTabItems()) wrote = recordSeen(item.url) || wrote;
+  if (wrote) saveSeenState(seenState).catch(() => {});
+  applyFilter(); // re-render without the dots, and refresh the toolbar icon
+}
+
+$("mark-tab-read").addEventListener("click", markTabRead);
 
 // Small leading dot marking an item updated since the user last opened it.
 // Clicking the dot acknowledges the change (marks it seen) without opening the
@@ -881,6 +914,21 @@ function renderMentions() {
   count.className = "count";
   count.textContent = items.length + (mentions.hasMore ? "+" : "");
   heading.append(" ", count);
+  // "Mark all read" clears every unread mention, not just the listed ones — which
+  // is what un-sticks the bell dot when its thread has no row here (see
+  // clearAllMentionsUnread).
+  if (anyUnread) {
+    heading.classList.add("with-action");
+    const all = document.createElement("button");
+    all.className = "mark-all";
+    all.textContent = "Mark all read";
+    all.title = `Mark ${mentions.unread.size} unread mention${mentions.unread.size > 1 ? "s" : ""} as read`;
+    all.addEventListener("click", (e) => {
+      e.stopPropagation();
+      markAllMentionsRead();
+    });
+    heading.append(all);
+  }
   section.append(heading);
 
   if (mentions.error) {
@@ -929,6 +977,17 @@ function markMentionRead(url) {
   // The background does the GitHub mark-read + cache update (so it persists and
   // survives the popup closing); we just update the in-memory UI here.
   api.runtime.sendMessage({ type: "markRead", id: mentions.threadByUrl.get(url), url }).catch(() => {});
+  renderMentions();
+  updateToolbarDot();
+}
+
+// Mark every unread mention read in one go. Driven off the unread set rather
+// than the listed rows, so it also clears unread threads the panel has no row
+// for — the stuck bell dot. The background does the GitHub side in one batch.
+function markAllMentionsRead() {
+  if (!mentions.unread.size) return;
+  mentions.unread.clear();
+  api.runtime.sendMessage({ type: "markAllRead" }).catch(() => {});
   renderMentions();
   updateToolbarDot();
 }

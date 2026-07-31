@@ -1,5 +1,12 @@
 // `chrome` works in both Chrome and Firefox; `browser` only exists in Firefox.
-import { fetchDashboard, clearDashboardCache, dashboardItems, readDashboardCache, clearMentionUnread } from "./github.js";
+import {
+  fetchDashboard,
+  clearDashboardCache,
+  dashboardItems,
+  readDashboardCache,
+  clearMentionUnread,
+  clearAllMentionsUnread,
+} from "./github.js";
 import { getSeenState, isUpdated } from "./seen.js";
 import { getToken } from "./auth.js";
 import { getRefreshMin, REFRESH_KEY } from "./settings.js";
@@ -46,6 +53,10 @@ api.runtime.onMessage.addListener((msg) => {
     // the icon dot. Runs in the background so it survives the popup closing
     // (e.g. when you click a mention to open it).
     clearMentionUnread(msg.id, msg.url).then(refreshBadgeFromCache).catch(() => {});
+  } else if (msg?.type === "markAllRead") {
+    // "Mark all read" in the bell panel — one batched clear of every unread
+    // mention (including any the panel had no row for).
+    clearAllMentionsUnread().then(refreshBadgeFromCache).catch(() => {});
   }
 });
 

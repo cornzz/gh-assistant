@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GitHub Assistant",
-  "version": "1.0",
+  "version": "1.1",
   "description": "A GitHub assistant: see PRs you need to review, are assigned, created, or are mentioned in — and load all comments on any PR.",
   "permissions": ["scripting", "activeTab", "storage", "alarms"],
   "host_permissions": ["https://github.com/*", "https://api.github.com/*"],

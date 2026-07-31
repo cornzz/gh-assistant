@@ -7,13 +7,16 @@ on any PR. No backend; it talks to the GitHub API with a personal access token.
 
 <p align="center">
   <img src="images/screenshot_1.png" width="30%" alt="Pull requests view with the repository menu and a row's right-click actions open" />
-  <img src="images/screenshot_2.png" width="30%" alt="Issues view listing issues created or assigned to you" />
+  <img src="images/screenshot_2.png" width="30%" alt="Issues view listing issues assigned to you and issues you created" />
 </p>
+
+Disclaimer: this is a vibe-code project, not a polished product. It works for me and I hope it works for you, but
+there are no guarantees. Use at your own risk.
 
 ## Features
 
 **Dashboard**
-- One GraphQL query builds a dashboard of PRs (review-requested / created-or-assigned / mentioned) and issues (created-or-assigned / mentioned).
+- One GraphQL query builds a dashboard of PRs (review-requested / created-or-assigned / mentioned) and issues (assigned / mentioned / created).
 - Top-bar tabs switch between Pull requests and Issues (the active tab is remembered).
 - Opens instantly from a local cache, then revalidates in the background (stale-while-revalidate).
 - Plain-click a row to open it in the current tab; ⌘/Ctrl/middle-click opens it in a new tab.
@@ -23,10 +26,12 @@ on any PR. No backend; it talks to the GitHub API with a personal access token.
 - A background alarm re-fetches the dashboard on a chosen interval and lights a blue dot on the toolbar icon when something changed (a new/updated PR or issue, or an unread mention).
 - A slider in the ⋯ menu sets that refresh interval (1m / 5m / 15m / 30m / 1h).
 - The bell dropdown lists your most recent @-mentions (4 at a time, with "Load more"), each with a one-line preview, an unread dot on the button and on unread rows; clicking a mention opens the item and scrolls straight to where you were mentioned and marks it read, or click the dot to mark it read without opening.
+- "Mark all read" in the bell heading clears every unread mention — including threads the list has no row for, which is what un-sticks a bell dot that won't go away.
 
 **Staying on top of changes**
 - A blue dot marks any PR/issue updated since you last opened it, and the row spells out *what* changed — new comments, assigned/unassigned, CI flipped, a review came in, new commits, draft↔ready (in the meta line and the dot's tooltip); click the dot to dismiss it without opening the item.
-- An "Unread only" toggle filters the list down to just those changed items.
+- Your own work never lights a dot: each item's recent timeline is attributed, so your comments, pushes and state changes are ignored and only someone *else's* change counts as unread.
+- An "Unread only" toggle filters the list down to just those changed items, and "Mark all read" clears every dot on the tab at once.
 
 **Per-row info & actions**
 - Each PR row shows its CI/checks status (passing / failing / running) linking to the checks page, and a deployment link when one is found.

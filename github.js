@@ -6,7 +6,7 @@ import { getToken } from "./auth.js";
 const api = globalThis.browser ?? globalThis.chrome;
 const ENDPOINT = "https://api.github.com/graphql";
 const REST = "https://api.github.com";
-const CACHE_KEY = "dashboardCacheV13"; // issue nodes now carry a linked PR — invalidate old cache
+const CACHE_KEY = "dashboardCacheV15"; // issues split; nodes carry change attribution — invalidate old cache
 const READ_KEY = "readMentions"; // { [url]: updatedAtMs } — mentions marked read locally
 
 export async function gh(query, variables = {}) {
@@ -52,6 +52,49 @@ async function ghRest(path, { method = "GET" } = {}) {
   return res.json();
 }
 
+// --- change attribution ---
+// To avoid flagging your own work as "updated since you last looked", every item
+// carries a window of its most recent *attributable* timeline events, from which
+// we derive who last touched it (see attachActivity + seen.js changedAt).
+//
+// Timeline events come in three shapes: an `actor` (state changes), an `author`
+// (comments, reviews) or a commit (pushes). The itemTypes enum value is derived
+// from the type name — AssignedEvent → ASSIGNED_EVENT. Issue and PullRequest
+// timelines accept different enums, hence two lists.
+const ACTIVITY_WINDOW = 20; // events per item; attribution reaches back this far
+
+const ISSUE_ACTOR_EVENTS = [
+  "AssignedEvent", "UnassignedEvent", "LabeledEvent", "UnlabeledEvent",
+  "ClosedEvent", "ReopenedEvent", "RenamedTitleEvent",
+];
+const PR_ACTOR_EVENTS = [
+  ...ISSUE_ACTOR_EVENTS,
+  "ReviewRequestedEvent", "ReviewDismissedEvent", "ReadyForReviewEvent",
+  "ConvertToDraftEvent", "HeadRefForcePushedEvent", "MergedEvent",
+];
+
+const enumOf = (type) => type.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
+const actorFragments = (types) =>
+  types.map((t) => `... on ${t} { actor { login } createdAt }`).join("\n      ");
+
+const ISSUE_ACTIVITY = `
+  activity: timelineItems(last: ${ACTIVITY_WINDOW}, itemTypes: [ISSUE_COMMENT, ${ISSUE_ACTOR_EVENTS.map(enumOf).join(", ")}]) {
+    nodes {
+      ... on IssueComment { author { login } createdAt }
+      ${actorFragments(ISSUE_ACTOR_EVENTS)}
+    }
+  }`;
+
+const PR_ACTIVITY = `
+  activity: timelineItems(last: ${ACTIVITY_WINDOW}, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ${PR_ACTOR_EVENTS.map(enumOf).join(", ")}]) {
+    nodes {
+      ... on IssueComment      { author { login } createdAt }
+      ... on PullRequestReview { author { login } createdAt }
+      ... on PullRequestCommit { commit { committedDate author { user { login } } committer { user { login } } } }
+      ${actorFragments(PR_ACTOR_EVENTS)}
+    }
+  }`;
+
 // Fields pulled for every PR in every category.
 const PR_FIELDS = `
   issueCount
@@ -62,6 +105,7 @@ const PR_FIELDS = `
       number
       url
       isDraft
+      createdAt
       updatedAt
       headRefName
       comments { totalCount }
@@ -107,6 +151,7 @@ const PR_FIELDS = `
           }
         }
       }
+      ${PR_ACTIVITY}
     }
   }
 `;
@@ -120,6 +165,7 @@ const ISSUE_FIELDS = `
       title
       number
       url
+      createdAt
       updatedAt
       comments { totalCount }
       assignees(first: 10) { nodes { login } }
@@ -128,6 +174,7 @@ const ISSUE_FIELDS = `
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
         nodes { url number state isDraft }
       }
+      ${ISSUE_ACTIVITY}
     }
   }
 `;
@@ -197,6 +244,16 @@ function mergeCategories(...cats) {
   return { issueCount: nodes.length, nodes };
 }
 
+// A search result minus everything already present in `others`, by URL. Keeps
+// two sibling categories from listing the same item twice; issueCount follows the
+// kept nodes so the heading matches what's rendered.
+function exclude(cat, ...others) {
+  const drop = new Set();
+  for (const o of others) for (const n of (o?.nodes ?? []).filter(Boolean)) if (n.url) drop.add(n.url);
+  const nodes = (cat?.nodes ?? []).filter(Boolean).filter((n) => !drop.has(n.url));
+  return { issueCount: nodes.length, nodes };
+}
+
 export async function fetchDashboard() {
   // Run the dashboard query, the recent-mentions search and the unread-mentions
   // lookup concurrently. Both mention calls are best-effort: a missing scope or
@@ -229,7 +286,7 @@ export async function fetchDashboard() {
       unreadCount: unreadMentions.length,
       error: mentions.error ?? null,
     },
-    // "Created by me" and "Assigned to me" overlap heavily (and GitHub doesn't
+    // PRs: "created by me" and "assigned to me" overlap heavily (GitHub doesn't
     // auto-assign PR authors, so neither subsumes the other) — merge them into a
     // single deduplicated "mine" section.
     prs: [
@@ -237,9 +294,15 @@ export async function fetchDashboard() {
       { key: "mine",            label: "Created or assigned to me", data: mergeCategories(data.prCreated, data.prAssigned) },
       { key: "mentioned",       label: "Mentioned",               data: data.prMentioned },
     ],
+    // Issues, in descending claim on my attention: what I'm on the hook for,
+    // then where someone's waiting on a reply, then my own filings last.
+    // Self-assigned issues match both the assigned and created searches, so
+    // "Created by me" drops anything already listed above it rather than
+    // showing the row twice.
     issues: [
-      { key: "mine",      label: "Created or assigned to me", data: mergeCategories(data.issueCreated, data.issueAssigned) },
-      { key: "mentioned", label: "Mentioned",                 data: data.issueMentioned },
+      { key: "assigned",  label: "Assigned to me", data: data.issueAssigned },
+      { key: "mentioned", label: "Mentioned",      data: data.issueMentioned },
+      { key: "created",   label: "Created by me",  data: exclude(data.issueCreated, data.issueAssigned) },
     ],
   };
 
@@ -254,10 +317,48 @@ export async function fetchDashboard() {
     it.commentCount = it.comments?.totalCount ?? null;
     it.assigneeLogins = (it.assignees?.nodes ?? []).filter(Boolean).map((n) => n.login);
     it.linkedPr = pickLinkedPr(it);
+    attachActivity(it, viewer);
   }
 
   await writeDashboardCache(result);
   return result;
+}
+
+// Reduce the fetched activity window (see *_ACTIVITY) to the two timestamps
+// seen.js needs, then drop the raw events so they never reach the cache:
+//   changedByOthersAt  newest change that wasn't the viewer's — the one worth
+//                      flagging. null when every change we saw was the viewer's.
+//   attributedFrom     set only when the window came back full, i.e. older
+//                      changes may sit outside it and "all yours" isn't the whole
+//                      story. null means attribution covers the item's history.
+function attachActivity(item, viewer) {
+  const nodes = (item.activity?.nodes ?? []).filter(Boolean);
+  const events = nodes
+    .map((n) => ({
+      // A commit's author is the closest thing to a pusher that GraphQL exposes
+      // here. Commits made with an email that isn't on a GitHub account come back
+      // unattributed, and unattributed deliberately counts as "not me" — a
+      // spurious dot is better than a swallowed one.
+      login: n.commit
+        ? n.commit.author?.user?.login ?? n.commit.committer?.user?.login ?? null
+        : n.author?.login ?? n.actor?.login ?? null,
+      at: n.commit ? n.commit.committedDate : n.createdAt,
+    }))
+    .filter((e) => e.at);
+
+  // A full window means older events fell outside it. Otherwise we hold the
+  // item's whole history, so count its creation as its author's doing too — an
+  // issue you filed yourself is not news to you.
+  const truncated = nodes.length >= ACTIVITY_WINDOW;
+  if (!truncated && item.createdAt) events.push({ login: item.author?.login ?? null, at: item.createdAt });
+
+  // ISO-8601 UTC strings from the API, so plain string compare orders them.
+  const others = events.filter((e) => e.login !== viewer).map((e) => e.at);
+  if (others.length) item.changedByOthersAt = others.reduce((a, b) => (a > b ? a : b));
+  else if (events.length) item.changedByOthersAt = null; // all yours
+  else item.changedByOthersAt = item.updatedAt ?? null; // nothing to attribute — flag any bump
+  item.attributedFrom = truncated && events.length ? events.map((e) => e.at).reduce((a, b) => (a < b ? a : b)) : null;
+  delete item.activity;
 }
 
 // The PR linked to an issue (one that would close it), as { url, state, isDraft }
@@ -433,6 +534,34 @@ export async function clearMentionUnread(id, url) {
       /* missing scope or transient — local read-marker stands */
     }
   }
+}
+
+// Clear the unread state of *every* mention at once — the same three steps as
+// clearMentionUnread, batched so the cache and the read-marker map are each
+// written once instead of racing per thread. Returns how many were cleared.
+//
+// This is also the escape hatch for a stuck bell dot. The dot counts unread
+// mention threads, while the panel lists mentions from search: a thread whose
+// item sits beyond the fetched page, or whose notification has no addressable
+// subject URL to match one (some Discussion/team notifications), leaves a dot
+// with no row to click. Driving the clear off the unread list reaches those.
+export async function clearAllMentionsUnread() {
+  const cache = await readDashboardCache();
+  const list = cache?.notifications?.unread ?? [];
+  if (!list.length) return 0;
+
+  const read = await getReadMentions();
+  for (const u of list) read[u.url] = u.updatedAt ? new Date(u.updatedAt).getTime() : Date.now();
+  await setReadMentions(read);
+
+  cache.notifications.unread = [];
+  cache.notifications.unreadCount = 0;
+  await writeDashboardCache(cache);
+
+  // Best-effort on GitHub's side: without the `notifications` scope these are
+  // no-ops, and the local read-markers above still hold across refetches.
+  await Promise.allSettled(list.filter((u) => u.id).map((u) => markThreadRead(u.id)));
+  return list.length;
 }
 
 // Flatten every PR/issue node in a dashboard payload into one list. Shared by
