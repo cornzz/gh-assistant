@@ -49,6 +49,9 @@ On first run, paste a GitHub [personal access token](https://github.com/settings
 (the popup links to a pre-scoped creation page). Recommended scopes: `repo`,
 `read:user`, and `notifications` (for the mentions/unread features).
 
+The token and everything else the extension stores stay in your browser — there's
+no backend and nothing is collected. See [PRIVACY.md](PRIVACY.md).
+
 ## Load it in Firefox (temporary)
 
 1. Go to `about:debugging#/runtime/this-firefox`
